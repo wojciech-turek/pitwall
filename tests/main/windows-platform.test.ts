@@ -15,7 +15,7 @@ import type { Tmux } from '../../src/main/tmux'
 import { TmuxBackend } from '../../src/main/tmux-backend'
 import { resolveShellEnv } from '../../src/main/shell-env'
 import {
-  deleteEnv, envValue, findWindowsExecutable, mergeEnv, quoteWindowsArg, windowsCommand, windowsShellCommand
+  deleteEnv, envValue, findWindowsExecutable, mergeEnv, ptyCommand, quoteWindowsArg, windowsCommand, windowsShellCommand
 } from '../../src/host/win-command'
 import type { Project } from '../../src/shared/types'
 
@@ -182,6 +182,17 @@ describe('identity on Windows', () => {
 })
 
 describe('finding and starting programs on Windows', () => {
+  test('a plain terminal (the account sign-in) finds a bare `claude` on PATH, as the launcher does', () => {
+    // node-pty hands the name to CreateProcess as it is: "Cannot create process, error code: 2" for an npm claude.cmd.
+    const viaCmd = ptyCommand(['claude', 'auth', 'login'], WIN_ENV, 'win32', disk('C:\\stub\\claude.cmd'))
+    expect(viaCmd.file.toLowerCase()).toMatch(/cmd\.exe$/)
+    expect(viaCmd.args).toBe(windowsCommand('claude', ['auth', 'login'], WIN_ENV, disk('C:\\stub\\claude.cmd')).commandLine)
+    expect(viaCmd.args).toContain('C:\\stub\\claude.cmd')
+    const direct = ptyCommand(['claude', 'auth', 'login'], WIN_ENV, 'win32', disk('C:\\stub\\claude.exe'))
+    expect(direct).toEqual({ file: 'C:\\stub\\claude.exe', args: 'auth login' })
+    expect(ptyCommand(['claude', 'auth', 'login'], {}, 'darwin', () => false)).toEqual({ file: 'claude', args: ['auth', 'login'] })
+  })
+
   test('PATH with PATHEXT, in order; quoted PATH entries; never an extensionless file', () => {
     const isFile = disk(
       'C:\\stub\\claude', 'C:\\stub\\claude.cmd', 'C:\\Program Files\\Git\\cmd\\git.exe',

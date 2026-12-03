@@ -5,7 +5,7 @@ import * as pty from 'node-pty'
 import { checkProof, newNonce, proofFor, writeHostKey } from './auth'
 import { pasteBytes, sendKeysBytes } from './keys'
 import { renameSyncRetrying } from './rename-sync'
-import { Launcher, type FetchToken, type PtyLike } from './launcher'
+import { isFileDefault, Launcher, type FetchToken, type PtyLike } from './launcher'
 import { ANSWERS, ModeTracker } from './modes'
 import { hostLogFile, hostPidFile, hostSocketPath } from './paths'
 import {
@@ -15,7 +15,7 @@ import {
 import { replayBytes } from './replay'
 import { RingBuffer } from './ring-buffer'
 import { screenText } from './screen'
-import { mergeEnv } from './win-command'
+import { mergeEnv, ptyCommand } from './win-command'
 
 export interface HostOptions {
   dataDir: string
@@ -527,7 +527,8 @@ export class Host {
       this.log(`started ${name} (${launcher.kind} launcher)`)
     } else {
       const startedAt = Date.now()
-      const p = pty.spawn(argv[0], argv.slice(1), { name: 'xterm-256color', cols: COLS, rows: ROWS, cwd, env: sessionEnv })
+      const cmd = ptyCommand(argv, sessionEnv, this.platform, isFileDefault)
+      const p = pty.spawn(cmd.file, cmd.args, { name: 'xterm-256color', cols: COLS, rows: ROWS, cwd, env: sessionEnv })
       t.p = {
         pid: p.pid,
         startedAt,

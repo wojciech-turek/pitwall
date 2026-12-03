@@ -131,7 +131,7 @@ const execProbe: RunProbe = (file, args, input, env) => new Promise((resolve) =>
   }
 })
 
-const isFileDefault: IsFile = (p) => {
+export const isFileDefault: IsFile = (p) => {
   try {
     return statSync(p).isFile()
   } catch {

@@ -2,6 +2,12 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.5.6] - 2026-12-03
+
+### Fixed
+
+- On Windows, adding a Claude account (or signing in to one again) showed "Cannot create process, error code: 2" instead of the sign-in. Pitwall now finds Claude Code for the sign-in the same way it does for a session.
+
 ## [0.5.5] - 2026-11-25
 
 ### Fixed

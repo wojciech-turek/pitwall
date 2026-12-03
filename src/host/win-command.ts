@@ -127,3 +127,15 @@ export function windowsCommand(file: string, args: string[], env: Env, isFile: I
 export function windowsShellCommand(command: string, env: Env): WindowsCommand {
   return viaCmd(command, env)
 }
+
+/**
+ * What node-pty starts for `argv`. On Windows it hands the name to CreateProcess as it is, which finds neither a bare
+ * name on the terminal's own PATH nor an npm `claude.cmd` ("Cannot create process, error code: 2"), so the program is
+ * found here and a batch file goes through cmd.exe. Elsewhere the argv is passed on as it is.
+ */
+export function ptyCommand(argv: string[], env: Env, platform: NodeJS.Platform, isFile: IsFile): { file: string; args: string[] | string } {
+  const [file, ...args] = argv
+  if (platform !== 'win32') return { file, args }
+  const c = windowsCommand(file, args, env, isFile)
+  return { file: c.file, args: c.commandLine }
+}
