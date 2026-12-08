@@ -43,6 +43,10 @@ describe('identity', () => {
     ])
   })
 
+  test('listGhAccounts with no gh installed: no accounts, not an error (GitHub is optional)', async () => {
+    expect(await listGhAccounts(join(await tmp(), 'no-such-gh'), exec, {})).toEqual([])
+  })
+
   test('getGhToken per account, never switches', async () => {
     const log = join(await tmp(), 'gh.log')
     const env = { STUB_GH_LOG: log }

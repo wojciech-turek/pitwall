@@ -41,8 +41,10 @@ export async function listSshKeys(sshDir: string): Promise<string[]> {
 }
 
 export async function listGhAccounts(ghBin: string, exec: Exec, env: Record<string, string>): Promise<GhAccount[]> {
-  // gh exits 1 if any account has issues, so parse stdout regardless of exit code.
-  const r = await exec(ghBin, ['auth', 'status', '--hostname', 'github.com', '--json', 'hosts'], { env })
+  // gh exits 1 if any account has issues, so parse stdout regardless of exit code. No gh at all: no accounts (GitHub
+  // is optional), rather than an error in the project dialog.
+  const r = await exec(ghBin, ['auth', 'status', '--hostname', 'github.com', '--json', 'hosts'], { env }).catch(() => null)
+  if (!r) return []
   try {
     const parsed = JSON.parse(r.stdout) as {
       hosts?: Record<string, Array<{ login: string; active: boolean; state: string }>>

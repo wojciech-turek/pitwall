@@ -2,6 +2,12 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.6.1] - 2026-12-08
+
+### Fixed
+
+- On a computer without the GitHub CLI (`gh`), the project dialog showed "Command not found: gh" every time it opened. GitHub is optional: the GitHub account list is now just empty, with "None" chosen.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added
