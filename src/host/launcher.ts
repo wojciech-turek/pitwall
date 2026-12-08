@@ -11,6 +11,8 @@
  * - a conversation continued from outside Pitwall (`continue-note.txt`): every start of Claude rebuilds its system
  *   prompt for this folder, with the note, rather than reuse the recorded one (which names where it began); and a
  *   failed resume never falls back while its transcript exists (Claude's error stands; Enter resumes again);
+ * - a session started in bypass permissions mode (PITWALL_BYPASS_PERMISSIONS) gets --permission-mode bypassPermissions
+ *   at every start, since Claude doesn't keep the mode across --resume;
  * - when Claude exits: "Press Enter to resume.", and Enter relaunches it. End of input (Ctrl+D) or Ctrl+C at that
  *   prompt ends the terminal, as they end the script's `read`.
  * Beyond the script: what it prints that matters (signed out of GitHub, setup failed, couldn't resume) is also logged
@@ -317,12 +319,14 @@ export class Launcher {
     return this.startClaude(['--session-id', id, '--settings', settings, '--name', title], env)
   }
 
-  /** Claude with these arguments, and with a conversation continued from outside Pitwall, the note (as the script). */
+  /** Claude with these arguments, the note of a conversation continued from outside Pitwall, and bypass (as the script). */
   private startClaude(args: string[], env: Record<string, string>): Promise<number> {
     const cont = this.file('continue-note.txt')
     const sys = this.file('system-note.txt')
     const note = existsSync(sys) ? sys : existsSync(cont) ? cont : null // (before system-note.txt, the continue note was it all)
-    const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : [])]
+    // A session started in bypass: Claude forgets the mode on --resume, so it's given at every start (as the script).
+    const bypass = envValue(env, 'PITWALL_BYPASS_PERMISSIONS', this.o.platform) ? ['--permission-mode', 'bypassPermissions'] : []
+    const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : []), ...bypass]
     return this.run(this.claudeBin(env), [...args, ...flags], env)
   }
 
