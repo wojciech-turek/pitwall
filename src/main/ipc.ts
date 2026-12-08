@@ -122,8 +122,14 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.prepareNewSession, (id: string) => manager.prepareNew(id))
   // Only continueConversation continues an outside conversation: it checks it and keeps Claude to the worktree.
   // Only the pitwall command (over its socket) says who started a session or gives it a first prompt.
-  handle(IPC.startSession, (i: NewSessionInput) =>
-    manager.start({ ...i, continueClaudeId: undefined, continuedFrom: undefined, createdBy: undefined, initialPrompt: undefined }, (p) => send(IPC.startProgress, p)))
+  // Bypass permissions only on a literal true.
+  handle(IPC.startSession, (i: NewSessionInput) => {
+    const { bypassPermissions, ...rest } = i
+    return manager.start({
+      ...rest, continueClaudeId: undefined, continuedFrom: undefined, createdBy: undefined, initialPrompt: undefined,
+      ...(bypassPermissions === true ? { bypassPermissions: true } : {})
+    }, (p) => send(IPC.startProgress, p))
+  })
   handle(IPC.renameSession, (id: string, title: string) => manager.rename(id, title))
   handle(IPC.setProjectMuted, (id: string, muted: boolean) => projects.setProjectMuted(id, muted === true))
   handle(IPC.markSessionUnread, (id: string) => manager.markUnread(id))

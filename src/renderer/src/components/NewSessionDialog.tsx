@@ -23,6 +23,7 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
   const [branchEdited, setBranchEdited] = useState(false)
   const [base, setBase] = useState('')
   const [existing, setExisting] = useState('')
+  const [bypass, setBypass] = useState(false)
   const [phase, setPhase] = useState<Phase>('form')
   const [steps, setSteps] = useState<Partial<Record<StartStep, StepInfo>>>({})
   const requestId = useRef('')
@@ -66,7 +67,8 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
       res = await window.pitwall.startSession({
         requestId: requestId.current, subProjectId, title: title.trim(),
         branchMode: mode, branch: isRepo ? effectiveBranch.trim() : '',
-        baseBranch: isRepo && mode === 'new' ? base || undefined : undefined
+        baseBranch: isRepo && mode === 'new' ? base || undefined : undefined,
+        ...(bypass ? { bypassPermissions: true } : {})
       })
     } catch (e) {
       res = { ok: false, step: 'identity', error: cleanIpcError(e) }
@@ -134,6 +136,16 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
                   </select>
                 </label>
               )}
+            </>
+          )}
+          {!noCommits && (
+            <>
+              <label className="check-row">
+                <input type="checkbox" data-testid="bypass-permissions-checkbox" checked={bypass}
+                  onChange={(e) => setBypass(e.target.checked)} />
+                Bypass permissions
+              </label>
+              <p className="muted-text help">Claude won't ask before running commands or editing files. The first time, Claude asks you to confirm.</p>
             </>
           )}
           {noCommits && <div className="form-error" role="alert" data-testid="no-commits">This repo has no commits yet. Make a first commit, then start a session.</div>}

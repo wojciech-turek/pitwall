@@ -23,21 +23,21 @@ const project: Project = {
   identity: { sshKeyPath: '/k/id', ghAccount: 'dev-work', gitName: 'Jane', gitEmail: 'm@x.io' }
 }
 
-async function writeEnv(p: Project, setupCommand?: string, userStatusLine?: string, server?: { devCommand?: string; portBase?: number; claudeAccountDir?: string }) {
+async function writeEnv(p: Project, setupCommand?: string, userStatusLine?: string, server?: { devCommand?: string; portBase?: number; claudeAccountDir?: string }, bypassPermissions?: boolean) {
   const env = buildSessionEnv({
-    project: p, session: { id: ID, title: TITLE }, rootPath: cwd, sessionDir: sd, eventsFile: eventsFile(t.paths, ID),
+    project: p, session: { id: ID, title: TITLE, bypassPermissions }, rootPath: cwd, sessionDir: sd, eventsFile: eventsFile(t.paths, ID),
     claudeBin: t.paths.claudeBin, ghBin: t.paths.ghBin, setupCommand, userStatusLine, home: t.tmp, ...server
   })
   await writeFile(join(sd, 'env.sh'), renderEnvFile(env), { mode: 0o600 })
 }
 
-async function setup(extra: { setupCommand?: string; silent?: boolean; project?: Project; userStatusLine?: string; dir?: string; server?: { devCommand?: string; portBase?: number; claudeAccountDir?: string } } = {}) {
+async function setup(extra: { setupCommand?: string; silent?: boolean; project?: Project; userStatusLine?: string; dir?: string; server?: { devCommand?: string; portBase?: number; claudeAccountDir?: string }; bypassPermissions?: boolean } = {}) {
   sd = extra.dir ?? sessionDir(t.paths, ID)
   cwd = join(t.tmp, 'work dir')
   await mkdir(sd, { recursive: true })
   await mkdir(sessionDir(t.paths, ID), { recursive: true }) // the events file's folder
   await mkdir(cwd, { recursive: true })
-  await writeEnv(extra.project ?? project, extra.setupCommand, extra.userStatusLine, extra.server)
+  await writeEnv(extra.project ?? project, extra.setupCommand, extra.userStatusLine, extra.server, extra.bypassPermissions)
   const hook = hookCommandFor(join(t.paths.binDir, 'pitwall-hook'), eventsFile(t.paths, ID), ID)
   const statusLine = statusLineCommandFor(join(t.paths.binDir, 'pitwall-statusline'), sd)
   await writeFile(join(sd, 'hooks.json'), JSON.stringify(buildHookSettings(hook, statusLine)))
@@ -74,6 +74,7 @@ describe('pitwall-launch', () => {
     expect(lines[0]).toContain(`--settings ${sd}/hooks.json`)
     expect(lines[0]).toContain(`--name ${TITLE}`)
     expect(lines[0]).not.toContain('--system-prompt-snapshot') // only a conversation continued from outside Pitwall
+    expect(lines[0]).not.toContain('--permission-mode') // only a session started in bypass
     expect(lines).toContain('GH_TOKEN=token-for-dev-work')
     for (let i = 0; i < 3; i++) {
       const ps = (await exec('ps', ['-axww', '-o', 'args'])).stdout
@@ -107,6 +108,50 @@ describe('pitwall-launch', () => {
     expect(resume).not.toContain('--name')
     await waitFor(async () => (await events()).filter((e) => e.e === 'pitwall:launch').length === 2, 8000, 'second launch')
     expect((await events()).filter((e) => e.e === 'pitwall:launch')[1]).toMatchObject({ mode: 'resume' })
+  })
+
+  describe('bypass permissions (PITWALL_BYPASS_PERMISSIONS)', () => {
+    test('--permission-mode bypassPermissions on the first launch and on the resume after Enter', async () => {
+      await setup({ bypassPermissions: true })
+      await start()
+      await waitCapture('STUB CLAUDE READY')
+      const first = (await logLines())[0]
+      expect(first).toContain(`--session-id ${ID}`)
+      expect(first.endsWith(' --permission-mode bypassPermissions')).toBe(true)
+      await t.tmux.sendKeys('pw-l', ['exit', 'Enter'])
+      await waitCapture('Press Enter to resume')
+      await t.tmux.sendKeys('pw-l', ['Enter'])
+      await waitFor(async () => (await logLines()).some((l) => l.includes('--resume')), 8000, 'resume argv')
+      const resume = (await logLines()).find((l) => l.includes('--resume'))!
+      expect(resume).toBe(`--resume ${ID} --settings ${sd}/hooks.json --permission-mode bypassPermissions`)
+    })
+
+    test('a failed resume that starts a new conversation keeps it', async () => {
+      await setup({ bypassPermissions: true })
+      await writeFile(join(sd, 'started'), '')
+      t.env.STUB_CLAUDE_RESUME_FAIL = '1'
+      await start()
+      await waitFor(async () => (await logLines()).some((l) => l.startsWith('--session-id')), 8000, 'fallback launch')
+      const lines = (await logLines()).filter((l) => l.startsWith('--'))
+      expect(lines[0]).toBe(`--resume ${ID} --settings ${sd}/hooks.json --permission-mode bypassPermissions`)
+      expect(lines.find((l) => l.startsWith('--session-id'))).toBe(`--session-id ${ID} --settings ${sd}/hooks.json --name ${TITLE} --permission-mode bypassPermissions`)
+    })
+
+    test('only the session file says so: one inherited from the environment (a Pitwall started inside a bypass session) is ignored', async () => {
+      await setup()
+      t.env.PITWALL_BYPASS_PERMISSIONS = '1'
+      await start()
+      await waitCapture('STUB CLAUDE READY')
+      expect((await logLines())[0]).not.toContain('--permission-mode')
+    })
+
+    test('with a first prompt the flag comes before --, so the prompt is still the prompt', async () => {
+      await setup({ bypassPermissions: true })
+      await writeFile(join(sd, 'initial-prompt.txt'), '- fix it\n')
+      await start()
+      await waitCapture('STUB CLAUDE READY')
+      expect((await logLines())[0]).toBe(`--session-id ${ID} --settings ${sd}/hooks.json --name ${TITLE} --permission-mode bypassPermissions -- - fix it`)
+    })
   })
 
   test('failed resume with no SessionStart falls back to a new conversation', async () => {

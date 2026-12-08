@@ -364,6 +364,9 @@ export async function startSessionLocked(
     if (input.createdBy) session.createdBy = input.createdBy
     const account = accountForNew(project, input.createdBy, deps)
     if (account) session.account = account
+    // A helper works in its parent's mode: a normal session can't start one in bypass, and a bypass one's never stops to ask.
+    const parent = input.createdBy === undefined ? undefined : deps.store.state.sessions.find((s) => s.id === input.createdBy)
+    if (input.createdBy !== undefined ? parent?.bypassPermissions === true : input.bypassPermissions === true) session.bypassPermissions = true
     if (input.continueClaudeId && input.continuedFrom) session.continuedFrom = input.continuedFrom
 
     await run('files', async () => {

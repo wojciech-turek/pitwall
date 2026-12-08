@@ -204,6 +204,12 @@ describe('server', () => {
     expect(mgr.started[1]).toMatchObject({ branch: '', baseBranch: undefined, initialPrompt: undefined })
   })
 
+  test('new never passes bypassPermissions from the request: a helper takes its parent\'s mode', async () => {
+    await boot()
+    await call('me', 'new', { title: 'Helper', bypassPermissions: true })
+    expect('bypassPermissions' in mgr.started[0]).toBe(false)
+  })
+
   test('new refuses a bad title and passes a start failure through', async () => {
     await boot()
     for (const title of ['', 5, undefined, 'x'.repeat(201)]) {

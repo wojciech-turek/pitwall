@@ -2,6 +2,12 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [Unreleased]
+
+### Added
+
+- **Bypass permissions per session.** New session has a **Bypass permissions** checkbox (unticked each time). A session started with it runs Claude with `--permission-mode bypassPermissions` at every start, including resumes, restarts and account moves, and shows **Bypass** in its header. Helpers it starts with `pitwall new` take its mode.
+
 ## [0.5.6] - 2026-12-03
 
 ### Fixed

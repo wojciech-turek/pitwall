@@ -5,6 +5,8 @@
 dir="$1"
 
 load_identity() {
+  # Bypass is the session's own choice (env.sh), never inherited: a Pitwall started inside a bypass session has it.
+  unset PITWALL_BYPASS_PERMISSIONS
   . "$dir/env.sh"
   # The `pitwall` command (load_identity runs in a fresh subshell per launch, so this never stacks).
   [ -n "$PITWALL_CLI_DIR" ] && PATH="$PITWALL_CLI_DIR:$PATH" && export PATH
@@ -48,6 +50,8 @@ start_claude() {
   elif [ -e "$dir/continue-note.txt" ]; then note="$dir/continue-note.txt"; fi
   if [ -e "$dir/continue-note.txt" ]; then set -- "$@" --system-prompt-snapshot off; fi
   if [ -n "$note" ]; then set -- "$@" --append-system-prompt-file "$note"; fi
+  # A session started in bypass: Claude forgets the mode on --resume, so it's given at every start.
+  if [ -n "$PITWALL_BYPASS_PERMISSIONS" ]; then set -- "$@" --permission-mode bypassPermissions; fi
   # After "--", so a prompt starting with a dash (a markdown bullet) is never read as an option.
   if [ -n "$first_prompt" ]; then set -- "$@" -- "$first_prompt"; fi
   "$PITWALL_CLAUDE_BIN" "$@"

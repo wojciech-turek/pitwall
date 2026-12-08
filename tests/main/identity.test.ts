@@ -92,6 +92,12 @@ describe('identity', () => {
     expect('PITWALL_CLAUDE_ACCOUNT' in plain).toBe(false)
   })
 
+  test('bypass permissions: PITWALL_BYPASS_PERMISSIONS only when the session has it', () => {
+    expect(buildSessionEnv({ ...base, session: { ...base.session, bypassPermissions: true } }).PITWALL_BYPASS_PERMISSIONS).toBe('1')
+    expect('PITWALL_BYPASS_PERMISSIONS' in buildSessionEnv(base)).toBe(false)
+    expect('PITWALL_BYPASS_PERMISSIONS' in buildSessionEnv({ ...base, session: { ...base.session, bypassPermissions: false } })).toBe(false)
+  })
+
   test('the pitwall command: socket, token, node, client and bin dir, only when given', () => {
     const cli = { socket: '/d/cli.sock', token: 'abc', node: '/app/node', js: '/app/out/cli/index.js', dir: '/d/cli-bin' }
     const env = buildSessionEnv({ ...base, cli })

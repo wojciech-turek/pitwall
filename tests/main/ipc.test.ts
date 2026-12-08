@@ -79,6 +79,15 @@ describe('IPC from the renderer', () => {
     expect(passed.initialPrompt).toBeUndefined()
   })
 
+  test('startSession passes bypassPermissions on only as a literal true', async () => {
+    const base = { requestId: 'r', subProjectId: 'sp_1', title: 'T', branchMode: 'new', branch: '' }
+    for (const [value, expected] of [[true, true], [false, undefined], ['true', undefined], [1, undefined]] as const) {
+      manager.start.mockClear()
+      await call(IPC.startSession, { ...base, bypassPermissions: value })
+      expect((manager.start.mock.calls[0][0] as Record<string, unknown>).bypassPermissions).toBe(expected)
+    }
+  })
+
   test('listConversations, searchConversations and continueConversation refuse arguments of the wrong type, never reaching the manager', async () => {
     for (const bad of [undefined, null, 1, true, {}, ['sp_1']]) {
       expect(await call(IPC.listConversations, bad)).toEqual({ items: [], truncated: false })
