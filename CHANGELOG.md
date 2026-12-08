@@ -2,7 +2,7 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-08
 
 ### Added
 
