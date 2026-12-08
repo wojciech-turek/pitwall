@@ -128,6 +128,10 @@ export default function SessionHeader({ session, subProject, multi = false, onCl
             ? <>{branch}{session.baseBranch && <> <span className="header-sep">›</span> <span className="header-base">{session.baseBranch}</span></>}</>
             : <span className="header-base">no git</span>}
         </span>
+        {session.bypassPermissions && (
+          <span className="header-bypass" data-testid="bypass-tag"
+            title="Started with --permission-mode bypassPermissions: Claude doesn't ask before running commands or editing files">Bypass</span>
+        )}
         {session.pr && <PrBadge pr={session.pr} />}
         <button className="btn small header-open" data-testid="open-in-cursor" onClick={() => void openInCursor(session.id)}>Open in Cursor</button>
         {targets.length > 0 && (
