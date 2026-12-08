@@ -197,6 +197,33 @@ describe('startSession', () => {
     })
   })
 
+  describe('bypass permissions', () => {
+    const envSh = (id: string) => readFile(join(sessionDir(t.paths, id), 'env.sh'), 'utf8')
+
+    test('ticked: stored on the session and in env.sh and env.json; not ticked: neither', async () => {
+      const { sp } = await addRepo()
+      await start(input(sp, { title: 'On', bypassPermissions: true }))
+      await start(input(sp, { title: 'Off' }))
+      const [on, off] = store.state.sessions
+      expect(on.bypassPermissions).toBe(true)
+      expect(await envSh(on.id)).toContain("export PITWALL_BYPASS_PERMISSIONS='1'")
+      expect(JSON.parse(await readFile(join(sessionDir(t.paths, on.id), 'env.json'), 'utf8')).PITWALL_BYPASS_PERMISSIONS).toBe('1')
+      expect('bypassPermissions' in off).toBe(false)
+      expect(await envSh(off.id)).not.toContain('PITWALL_BYPASS_PERMISSIONS')
+    })
+
+    test("a helper takes its parent's mode, whatever its request says", async () => {
+      const { sp } = await addRepo()
+      await start(input(sp, { title: 'Bypass parent', bypassPermissions: true }))
+      await start(input(sp, { title: 'Normal parent' }))
+      const [bp, np] = store.state.sessions
+      await start(input(sp, { title: 'H1', createdBy: bp.id }))
+      await start(input(sp, { title: 'H2', createdBy: np.id, bypassPermissions: true }))
+      expect(store.state.sessions[2].bypassPermissions).toBe(true)
+      expect('bypassPermissions' in store.state.sessions[3]).toBe(false)
+    })
+  })
+
   test('no first prompt and no createdBy: neither file nor field', async () => {
     const { sp } = await addRepo()
     await start(input(sp))

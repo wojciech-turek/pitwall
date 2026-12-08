@@ -53,6 +53,8 @@ export interface Session {
   moveTo?: string
   /** Just moved from this account and restarted, not yet seen to start on the new one (moved-from is in its folder). */
   movedFrom?: string
+  /** Claude runs with --permission-mode bypassPermissions at every start. Chosen when the session starts, never changed. */
+  bypassPermissions?: boolean
 }
 /** A Claude account added in Pitwall: its own config folder, which Claude Code keeps the login for. */
 export interface ClaudeAccount { id: string; dir: string; addedAt: number }
@@ -192,6 +194,8 @@ export interface NewSessionInput {
   /** Set only by the command server, for a session started by another session (never by the renderer). */
   createdBy?: string
   initialPrompt?: string
+  /** Start Claude in bypass permissions mode. A session the command server starts takes its parent's instead. */
+  bypassPermissions?: boolean
 }
 export type StartResult = { ok: true; sessionId: string } | { ok: false; step: StartStep; error: string }
 export interface NewSessionDefaults {

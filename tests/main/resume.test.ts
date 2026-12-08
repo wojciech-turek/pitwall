@@ -183,6 +183,15 @@ describe('resumeSession', () => {
     expect('account' in get(s.id)).toBe(false)
   })
 
+  test('a bypass session brought back from the archive keeps bypass', async () => {
+    const { sp } = await addRepo()
+    const s = await startOne(sp, { bypassPermissions: true })
+    await archive(s)
+    expect((await manager.resume(s.id, 'rq', () => {})).ok).toBe(true)
+    expect(get(s.id).bypassPermissions).toBe(true)
+    expect(await readFile(join(sessionDir(t.paths, s.id), 'env.sh'), 'utf8')).toContain("export PITWALL_BYPASS_PERMISSIONS='1'")
+  })
+
   test('the original branch is reused when it still exists', async () => {
     const { r, sp } = await addRepo()
     await git(r, r.root, 'checkout', '-b', 'feature/x')

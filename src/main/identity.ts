@@ -114,7 +114,7 @@ export function envVarNameError(key: string): string | null {
 
 export function buildSessionEnv(input: {
   project: Project
-  session: Pick<Session, 'id' | 'title'>
+  session: Pick<Session, 'id' | 'title' | 'bypassPermissions'>
   /** The session's first port, exported as PITWALL_PORT. */
   portBase?: number
   rootPath: string
@@ -165,6 +165,8 @@ export function buildSessionEnv(input: {
     env.CLAUDE_CONFIG_DIR = input.claudeAccountDir
     env.PITWALL_CLAUDE_ACCOUNT = '1'
   }
+  // The launcher passes --permission-mode bypassPermissions at every start (Claude forgets it on --resume).
+  if (session.bypassPermissions) env.PITWALL_BYPASS_PERMISSIONS = '1'
   if (input.portBase !== undefined) env.PITWALL_PORT = String(input.portBase)
   if (input.setupCommand) env.PITWALL_SETUP_COMMAND = input.setupCommand
   if (input.devCommand) env.PITWALL_DEV_COMMAND = input.devCommand
