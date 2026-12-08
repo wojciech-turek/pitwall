@@ -239,6 +239,22 @@ describe('the host launcher', () => {
       expect(lastPty().args).toEqual(['--session-id', ID, '--settings', join(sd, 'hooks.json'), '--name', TITLE, ...bypass])
     })
 
+    test('only the session file says so: one inherited from the environment (a Pitwall started inside a bypass session) is ignored', async () => {
+      launcher({ env: { PATH: '/usr/bin', HOME: dir, PITWALL_BYPASS_PERMISSIONS: '1' } }).start()
+      await until(() => spawned.length === 1, 'claude started')
+      expect(lastPty().args).toEqual(['--session-id', ID, '--settings', join(sd, 'hooks.json'), '--name', TITLE])
+    })
+
+    test('Windows: no other spelling turns it on, inherited or a project variable', async () => {
+      writeEnv({ ...baseVars(), Pitwall_Bypass_Permissions: '1', PITWALL_CLAUDE_BIN: 'claude', PATH: 'C:\\stub' })
+      const isFile = (p: string) => p.toLowerCase() === 'c:\\stub\\claude.cmd'
+      const env = { Path: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', pitwall_bypass_permissions: '1' }
+      launcher({ platform: 'win32', env, isFile }).start()
+      await until(() => spawned.length === 1, 'claude')
+      const args = ['--session-id', ID, '--settings', join(sd, 'hooks.json'), '--name', TITLE]
+      expect(lastPty().args).toBe(windowsCommand('claude', args, { PATH: 'C:\\stub', ComSpec: env.ComSpec }, isFile).commandLine)
+    })
+
     test('Windows: the two words reach Claude through cmd.exe as arguments of their own', async () => {
       writeEnv({ ...baseVars(), PITWALL_BYPASS_PERMISSIONS: '1', PITWALL_CLAUDE_BIN: 'claude', PATH: 'C:\\stub' })
       const isFile = (p: string) => p.toLowerCase() === 'c:\\stub\\claude.cmd'

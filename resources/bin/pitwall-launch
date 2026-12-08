@@ -5,6 +5,8 @@
 dir="$1"
 
 load_identity() {
+  # Bypass is the session's own choice (env.sh), never inherited: a Pitwall started inside a bypass session has it.
+  unset PITWALL_BYPASS_PERMISSIONS
   . "$dir/env.sh"
   # The `pitwall` command (load_identity runs in a fresh subshell per launch, so this never stacks).
   [ -n "$PITWALL_CLI_DIR" ] && PATH="$PITWALL_CLI_DIR:$PATH" && export PATH

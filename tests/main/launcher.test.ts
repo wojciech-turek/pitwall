@@ -137,6 +137,14 @@ describe('pitwall-launch', () => {
       expect(lines.find((l) => l.startsWith('--session-id'))).toBe(`--session-id ${ID} --settings ${sd}/hooks.json --name ${TITLE} --permission-mode bypassPermissions`)
     })
 
+    test('only the session file says so: one inherited from the environment (a Pitwall started inside a bypass session) is ignored', async () => {
+      await setup()
+      t.env.PITWALL_BYPASS_PERMISSIONS = '1'
+      await start()
+      await waitCapture('STUB CLAUDE READY')
+      expect((await logLines())[0]).not.toContain('--permission-mode')
+    })
+
     test('with a first prompt the flag comes before --, so the prompt is still the prompt', async () => {
       await setup({ bypassPermissions: true })
       await writeFile(join(sd, 'initial-prompt.txt'), '- fix it\n')
