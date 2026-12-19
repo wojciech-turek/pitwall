@@ -33,7 +33,11 @@ import { TmuxBackend } from './tmux-backend'
 import { releasesUrl, UpdateChecker } from './updates'
 import { accountKey, accountLabel, defaultAccountDir } from './accounts'
 import { AccountsService, isLoginTerm } from './accounts-service'
+import { AllAccounts } from './all-accounts'
+import { CodexAccounts } from './codex-accounts'
 import { AccountMover } from './sessions/mover'
+import { codexAvailable } from './sessions/starter'
+import { AgentSwitcher } from './sessions/switcher'
 import { UsageTracker } from './usage'
 import { ContinueScheduler } from './sessions/continue-at'
 import { SystemMonitor } from './system-monitor'
@@ -271,7 +275,7 @@ async function bootstrap(): Promise<void> {
   bridge = new PtyBridge({
     backend,
     // A sign-in terminal (login-<account>) belongs to the accounts service; every other id is a session's.
-    ensureTarget: (id, kind) => (isLoginTerm(id) ? accounts.ensureLogin(id) : mgr.ensureTerminalTarget(id, kind)),
+    ensureTarget: (id, kind) => (isLoginTerm(id) ? allAccounts.ensureLogin(id) : mgr.ensureTerminalTarget(id, kind)),
     onData: (id, kind, data) => send(IPC.termData, id, kind, data),
     onExit: (id, kind, code) => send(IPC.termExit, id, kind, code),
     onUserInput: (id, kind, data) => { if (!isLoginTerm(id)) mgr.userInput(id, kind, data) }
@@ -289,7 +293,8 @@ async function bootstrap(): Promise<void> {
     file: paths.usageFile,
     defaultAccount: defaultAccountDir({ settings: store.state.settings, home, env }),
     labelFor: (k) => accountLabel(k, home),
-    sessions: () => store.state.sessions.filter((s) => s.archivedAt === undefined).flatMap((s) => {
+    // Claude sessions only: their status line reports Claude's usage (Codex's comes from CodexUsage).
+    sessions: () => store.state.sessions.filter((s) => s.archivedAt === undefined && s.agent !== 'codex').flatMap((s) => {
       const sp = store.state.subProjects.find((x) => x.id === s.subProjectId)
       const project = store.state.projects.find((p) => p.id === sp?.projectId)
       return project ? [{ dir: sessionDir(paths, s.id), account: accountKey(project, s, { settings: store.state.settings, home, env }) }] : []
@@ -298,7 +303,17 @@ async function bootstrap(): Promise<void> {
   await usage.load()
   usage.start()
   const accounts = new AccountsService({ store, home, env, paths, backend, exec, usage })
-  disposeUsage = () => usage.stop()
+  // Codex accounts and their usage.
+  const codexAccounts = new CodexAccounts({ store, home, env, paths, backend, exec })
+  await codexAccounts.load()
+  codexAccounts.start()
+  const offCodexReplies = mgr.onSessionEvent((id, e) => codexAccounts.onSessionEvent(id, e))
+  const allAccounts = new AllAccounts({ claude: accounts, codex: codexAccounts, store })
+  disposeUsage = () => {
+    usage.stop()
+    codexAccounts.stop()
+    offCodexReplies()
+  }
   // statfs needs a path that exists: the worktrees folder may not yet.
   let diskPath = paths.worktreesRoot
   while (!existsSync(diskPath) && dirname(diskPath) !== diskPath) diskPath = dirname(diskPath)
@@ -342,13 +357,21 @@ async function bootstrap(): Promise<void> {
     store, home, env, manager: mgr, continueAt,
     sessionDir: (id) => sessionDir(paths, id),
     readEvents: async (id) => (await readFile(eventsFile(paths, id), 'utf8').catch(() => '')).split('\n').flatMap((l) => parseEventLine(l) ?? []),
-    labelFor: async (id) => (await accounts.list()).find((a) => a.id === id)?.label ?? id,
+    labelFor: async (id, agent) => (await allAccounts.list()).find((a) => a.id === id && (a.agent ?? 'claude') === agent)?.label ?? id,
     onRestarted: (id) => send(IPC.termRestart, id)
   })
   mover.start()
-  disposeMover = () => mover.stop()
+  // "Continue in Codex" / "Continue in Claude": a session switches agent in place, with a handoff.
+  const switcher = new AgentSwitcher({
+    store, home, env, manager: mgr, continueAt,
+    sessionDir: (id) => sessionDir(paths, id),
+    codexAvailable: () => codexAvailable({ exec, paths, env }),
+    onRestarted: (id) => send(IPC.termRestart, id)
+  })
+  switcher.start()
+  disposeMover = () => { mover.stop(); switcher.stop() }
   disposeIpc = registerIpc({
-    manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts, mover, systemStats, updates, pr, continueAt, send, dev: DEV,
+    manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts: allAccounts, codexUsage: codexAccounts, mover, switcher, systemStats, updates, pr, continueAt, send, dev: DEV,
     launcher,
     onViewing: (ids) => {
       visibleIds = ids

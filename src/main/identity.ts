@@ -116,13 +116,15 @@ export function envVarNameError(key: string): string | null {
 
 export function buildSessionEnv(input: {
   project: Project
-  session: Pick<Session, 'id' | 'title' | 'bypassPermissions'>
+  session: Pick<Session, 'id' | 'title' | 'bypassPermissions' | 'agent'>
   /** The session's first port, exported as PITWALL_PORT. */
   portBase?: number
   rootPath: string
   sessionDir: string
   eventsFile: string
   claudeBin: string
+  /** Codex's binary, for a Codex session. */
+  codexBin?: string
   ghBin: string
   setupCommand?: string
   /** The folder's dev command, run by pitwall-server. */
@@ -133,6 +135,10 @@ export function buildSessionEnv(input: {
   gitBash?: string
   /** The folder of the added Claude account the session runs on (never given for the default account or a pinned project). */
   claudeAccountDir?: string
+  /** A Codex session: the CODEX_HOME of the added Codex account it runs on (never for the default one or a pinned project). */
+  codexHome?: string
+  /** Windows, a Codex session: the hook's cmd.exe command line, which Codex's hook command (%PITWALL_CODEX_HOOK%) runs. */
+  codexHookLine?: string
   /** The `pitwall` command (not on Windows): its socket, this session's token, the Node and client that run it, its bin dir. */
   cli?: { socket: string; token: string; node: string; js: string; dir: string }
   home: string
@@ -167,7 +173,14 @@ export function buildSessionEnv(input: {
     env.CLAUDE_CONFIG_DIR = input.claudeAccountDir
     env.PITWALL_CLAUDE_ACCOUNT = '1'
   }
-  // The launcher passes --permission-mode bypassPermissions at every start (Claude forgets it on --resume).
+  if (session.agent === 'codex') {
+    // The launcher runs Codex instead of Claude, with Pitwall's hooks given on its command line.
+    env.PITWALL_AGENT = 'codex'
+    env.PITWALL_CODEX_BIN = input.codexBin || 'codex'
+    if (input.codexHome) env.CODEX_HOME = input.codexHome
+    if (input.codexHookLine) env.PITWALL_CODEX_HOOK = input.codexHookLine
+  }
+  // The launcher passes the agent's bypass flag at every start (Claude forgets it on --resume; Codex's is per run).
   if (session.bypassPermissions) env.PITWALL_BYPASS_PERMISSIONS = '1'
   if (input.portBase !== undefined) env.PITWALL_PORT = String(input.portBase)
   if (input.setupCommand) env.PITWALL_SETUP_COMMAND = input.setupCommand

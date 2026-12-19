@@ -11,6 +11,8 @@ import { SESSION_MIME } from '../state/dropZone'
 import { setSubagentsOpen, subagentSummary, useSubagentsOpen } from '../state/subagentsOpen'
 import { useHeavyLabel } from '../state/system'
 import { rowFaded, rowLineCounts } from '../state/badges'
+import { codexInstalled, continueInLabel, switchTarget, useAccounts } from '../state/accounts'
+import { continueIn } from './SessionHeader'
 
 /** The chip under the cursor while a row is dragged (drawn behind the app; the drag image is taken from it). */
 function setGhost(e: React.DragEvent<HTMLElement>, session: SessionView): void {
@@ -43,6 +45,8 @@ export default function SessionRow({ session, onSelect, projectName, subProjectN
   const input = useRef<HTMLInputElement>(null)
   const done = useRef(false)
   const openDialog = useUi((s) => s.openDialog)
+  // "Continue in Codex" / "Continue in Claude", when the other agent is there.
+  const switchTo = switchTarget(session, codexInstalled(useAccounts()))
   const dragging = useUi((s) => s.draggingSessionId === session.id)
   const setDraggingSession = useUi((s) => s.setDraggingSession)
   const paletteOpen = useUi((s) => s.palette !== null)
@@ -92,6 +96,7 @@ export default function SessionRow({ session, onSelect, projectName, subProjectN
       ) : (
         <span className="row-title">{session.title}</span>
       )}
+      {!editing && session.agent === 'codex' && <span className="agent-mark" data-testid="agent-mark" title="Runs Codex">Codex</span>}
       {!editing && !!session.subagents?.length && (
         <>
           <button className={`subagents-toggle${subsOpen ? ' open' : ''}`} data-testid="subagents-toggle"
@@ -117,6 +122,9 @@ export default function SessionRow({ session, onSelect, projectName, subProjectN
             },
             ...(session.status === 'read'
               ? [{ label: 'Mark as unread', testId: 'session-mark-unread', onClick: () => void window.pitwall.markSessionUnread(session.id) }]
+              : []),
+            ...(switchTo
+              ? [{ label: continueInLabel(switchTo), testId: 'session-continue-in', onClick: () => void continueIn(session.id, switchTo) }]
               : []),
             { label: 'Archive…', testId: 'session-archive', onClick: () => openDialog({ type: 'archive', sessionId: session.id }) }
           ]} />

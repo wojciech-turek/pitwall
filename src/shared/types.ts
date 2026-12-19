@@ -24,7 +24,16 @@ export interface PrInfo {
 }
 /** An unresolved, current review thread on a PR (each body cut to 2000 characters). */
 export interface ReviewThread { path: string; line: number | null; comments: { author: string; body: string }[] }
+/** The coding agent a session runs: Claude Code, or OpenAI's Codex CLI. */
+export type AgentKind = 'claude' | 'codex'
+/** A session's agent: absent means Claude (every session from before Codex support). */
+export const agentOf = (s: { agent?: AgentKind }): AgentKind => s.agent ?? 'claude'
+export const AGENT_NAME: Record<AgentKind, string> = { claude: 'Claude', codex: 'Codex' }
 export interface Session {
+  /**
+   * claudeSessionId: the agent's conversation id (the name is from before Codex). Claude's is chosen before it starts;
+   * Codex's is '' until its first SessionStart reports it.
+   */
   id: string; subProjectId: string; title: string; slug: string; claudeSessionId: string; cwd: string
   worktreePath?: string; branch?: string; branchCreatedByPitwall: boolean; baseBranch?: string; baseCommit?: string
   createdAt: number; lastViewedAt: number; archivedAt?: number; lastMessage?: string; pr?: PrInfo
@@ -55,9 +64,22 @@ export interface Session {
   movedFrom?: string
   /** Claude runs with --permission-mode bypassPermissions at every start. Chosen when the session starts, never changed. */
   bypassPermissions?: boolean
+  /** The agent it runs now (absent: Claude). Chosen when the session starts; "Continue in …" switches it. */
+  agent?: AgentKind
+  /**
+   * The conversation the session last had with each agent it doesn't run now (left by a switch), so switching back
+   * resumes it.
+   */
+  agentIds?: Partial<Record<AgentKind, string>>
+  /** When the session last switched agent (ms): the next handoff covers what the agent did since. */
+  switchedAt?: number
+  /** The agent the session switches to once it is idle ("Continue in …" asked while it was working). */
+  switchTo?: AgentKind
 }
 /** A Claude account added in Pitwall: its own config folder, which Claude Code keeps the login for. */
 export interface ClaudeAccount { id: string; dir: string; addedAt: number }
+/** A Codex account added in Pitwall: its own CODEX_HOME folder, which Codex keeps the login for. */
+export interface CodexAccount { id: string; dir: string; addedAt: number }
 export interface AppSettings {
   monoFont: string; monoFontSize: number
   /** Look for newer releases on GitHub, about once a day. */
@@ -68,6 +90,10 @@ export interface AppSettings {
   claudeAccounts?: ClaudeAccount[]
   /** The account new sessions start on; absent means the default one. */
   activeAccount?: string
+  /** Codex accounts added in Pitwall (the default one is never listed here). */
+  codexAccounts?: CodexAccount[]
+  /** The Codex account new Codex sessions start on; absent means the default one. */
+  activeCodexAccount?: string
 }
 export const DEFAULT_SETTINGS: AppSettings = {
   monoFont: '"SF Mono","JetBrains Mono",Menlo,monospace',
@@ -89,6 +115,11 @@ export interface HookEvent {
   end?: number | null
   /** PreToolUse of the Agent tool: the task description, up to 120 characters. */
   desc?: string | null
+  /**
+   * The agent the event is from (absent: Claude): pitwall:launch says which agent it started, Codex's hook events say
+   * they're Codex's. prompt (pitwall:launch): a first prompt is being given to it.
+   */
+  agent?: string | null; prompt?: boolean | null
 }
 export type Activity = 'starting' | 'idle' | 'working' | 'needs_input' | 'exited'
 export type NeedsInputReason = 'permission' | 'question' | 'other'
@@ -116,6 +147,11 @@ export interface SessionRuntime {
   promptPending?: boolean
   /** When Claude last took a prompt (UserPromptSubmit). */
   lastPromptAt?: number
+  /**
+   * The agent the last launch started (pitwall:launch). Hook events from another agent (the one a switch stopped,
+   * saying goodbye late) are ignored.
+   */
+  agent?: AgentKind
 }
 export type DisplayStatus = 'starting' | 'working' | 'needs_you' | 'unread' | 'read' | 'exited'
 export interface ChangedFile { path: string; status: 'M' | 'A' | 'D' | '?'; additions: number; deletions: number; binary: boolean }
@@ -165,6 +201,10 @@ export interface AccountUsage { account: string; label: string; usage: ClaudeUsa
  */
 export interface AccountView {
   id?: string; account: string; label: string; active: boolean; usage?: ClaudeUsage; sessions: number; signedIn: boolean
+  /** Whose account it is (absent: Claude's). */
+  agent?: AgentKind
+  /** Codex: the plan ("Plus", "Team"…), when Codex said. */
+  plan?: string
 }
 export interface ClaudeUsage { fiveHour?: UsageWindow; sevenDay?: UsageWindow; /** When Claude reported it (ms). */ updatedAt: number }
 /** What a group of processes costs. `cpu` is `ps %cpu` summed, so 100 is one core. */
@@ -200,6 +240,8 @@ export interface NewSessionInput {
   initialPrompt?: string
   /** Start Claude in bypass permissions mode. A session the command server starts takes its parent's instead. */
   bypassPermissions?: boolean
+  /** The agent to run (absent: Claude). Codex only where NewSessionDefaults.codex says it can be offered. */
+  agent?: AgentKind
 }
 export type StartResult = { ok: true; sessionId: string } | { ok: false; step: StartStep; error: string }
 export interface NewSessionDefaults {
@@ -209,6 +251,8 @@ export interface NewSessionDefaults {
   /** The repo's main branch; never offered as an existing branch, so it stays free to check out elsewhere. */
   defaultBranch: string | null
   branches: { name: string; checkedOutAt?: string }[]
+  /** Codex can be offered: it's installed. */
+  codex?: boolean
 }
 
 /** A session whose title or Claude conversation matches a search. */

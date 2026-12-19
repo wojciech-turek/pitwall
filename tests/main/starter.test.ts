@@ -7,7 +7,7 @@ import { cliSocketPath, cliToken } from '../../src/main/cli/auth'
 import { exec } from '../../src/main/exec'
 import { GitClient } from '../../src/main/git'
 import { forwardSlashes } from '../../src/main/hooks/settings'
-import { sessionDir } from '../../src/main/paths'
+import { eventsFile, sessionDir } from '../../src/main/paths'
 import { KeyedMutex } from '../../src/main/sessions/mutex'
 import { AGENT_NOTE, prepareNewSession, startSession, writeSessionFiles, type StarterDeps } from '../../src/main/sessions/starter'
 import { PortAllocator } from '../../src/main/ports'
@@ -583,5 +583,125 @@ describe('writeSessionFiles', () => {
     expect(await envSh(s)).toContain(`export PITWALL_USER_STATUSLINE='home-line'`)
     expect(await readFile(file, 'utf8')).toBe(content)
     expect((await stat(file)).mtimeMs).toBe(before.mtimeMs)
+  })
+})
+
+describe('Codex sessions on Windows', () => {
+  const read = (s: Session, f: string) => readFile(join(sessionDir(t.paths, s.id), f), 'utf8')
+  async function folderSession(): Promise<Session> {
+    const folder = join(t.tmp, 'research')
+    await mkdir(folder, { recursive: true })
+    const sp: SubProject = { id: 'sp_f', projectId: 'p_1', name: 'R', kind: 'folder', path: folder, createdAt: 0 }
+    await store.update((d) => { d.subProjects.push(sp) })
+    return {
+      id: 's_files', subProjectId: 'sp_f', title: 'T', slug: 't', claudeSessionId: 'c-1', cwd: folder,
+      branchCreatedByPitwall: false, createdAt: 0, lastViewedAt: 0
+    }
+  }
+  const win = () => mkDeps({ platform: 'win32', env: { ...t.env, SystemRoot: 'C:\\WINDOWS' } })
+
+  test("Codex runs the PowerShell hook through cmd.exe: its hook command is the session's PITWALL_CODEX_HOOK", async () => {
+    const s: Session = { ...(await folderSession()), agent: 'codex', claudeSessionId: '' }
+    await writeSessionFiles(s, win())
+    const dir = sessionDir(t.paths, s.id)
+    const env = JSON.parse(await read(s, 'env.json')) as Record<string, string>
+    expect(env.PITWALL_AGENT).toBe('codex')
+    expect(env.PITWALL_CODEX_HOOK).toBe(
+      '"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass ' +
+      `-File "${join(t.paths.binDir, 'pitwall-hook.ps1')}" "${eventsFile(t.paths, s.id)}" ${s.id} codex`)
+    const hooks = await read(s, 'codex-hooks.toml')
+    expect(hooks).toContain('SessionStart=[{hooks=[{type="command",command="%PITWALL_CODEX_HOOK%",timeout=10}]}]')
+    expect(hooks.length).toBeLessThan(3000) // with cmd.exe's escaping, far below its 8191 characters
+    // No `pitwall` command on Windows: nothing to tell Codex about it.
+    expect(await has(join(dir, 'codex-note.toml'))).toBe(false)
+  })
+
+  test('a path cmd.exe would read a variable in (a %): no hooks, rather than hooks that misfire', async () => {
+    const s: Session = { ...(await folderSession()), agent: 'codex', claudeSessionId: '' }
+    const deps2 = mkDeps({ platform: 'win32', env: { ...t.env, SystemRoot: 'C:\\WIN%DOWS%' } })
+    await writeSessionFiles(s, deps2)
+    expect(await has(join(sessionDir(t.paths, s.id), 'codex-hooks.toml'))).toBe(false)
+    expect(JSON.parse(await read(s, 'env.json')).PITWALL_CODEX_HOOK).toBeUndefined()
+  })
+})
+
+describe.skipIf(WINDOWS)('Codex sessions', () => {
+  const read = (s: Session, f: string) => readFile(join(sessionDir(t.paths, s.id), f), 'utf8')
+
+  test('New session offers Codex where `codex` answers (Windows too); not without it', async () => {
+    const { sp } = await addRepo()
+    expect((await prepareNewSession(sp.id, deps)).codex).toBe(true)
+    expect((await prepareNewSession(sp.id, mkDeps({ paths: { ...t.paths, codexBin: join(t.tmp, 'no-codex') } }))).codex).toBe(false)
+    expect((await prepareNewSession(sp.id, mkDeps({ platform: 'win32' }))).codex).toBe(true)
+  })
+
+  test('a Codex session: its agent, no conversation id yet, its hooks for the command line, the agent note as TOML', async () => {
+    const { sp } = await addRepo()
+    const res = await start(input(sp, { agent: 'codex' }))
+    expect(res.ok).toBe(true)
+    const s = store.state.sessions[0]
+    expect(s.agent).toBe('codex')
+    expect(s.claudeSessionId).toBe('')
+    expect(await read(s, 'claude-id')).toBe('\n')
+    expect(await read(s, 'env.sh')).toContain(`export PITWALL_AGENT='codex'`)
+    expect(await read(s, 'env.sh')).toContain(`export PITWALL_CODEX_BIN='${t.paths.codexBin}'`)
+    expect(await read(s, 'env.sh')).not.toContain('CODEX_HOME') // the default account: Codex's own
+    const hooks = await read(s, 'codex-hooks.toml')
+    expect(hooks).toContain(`SessionStart=[{hooks=[{type="command",command="'${join(t.paths.binDir, 'pitwall-hook')}'`)
+    // Its events say they're Codex's.
+    expect(hooks).toContain(` '${s.id}' 'codex'",timeout=10}]}]`)
+    expect(hooks).toContain('state={')
+    expect(await read(s, 'codex-note.toml')).toBe(JSON.stringify(AGENT_NOTE) + '\n')
+    // Nothing of Claude's.
+    expect(await has(join(sessionDir(t.paths, s.id), 'hooks.json'))).toBe(false)
+    expect(await has(join(sessionDir(t.paths, s.id), 'system-note.txt'))).toBe(false)
+  })
+
+  test("a user's own developer_instructions are never replaced: no note then", async () => {
+    const { sp } = await addRepo()
+    await mkdir(join(t.tmp, '.codex'), { recursive: true })
+    await writeFile(join(t.tmp, '.codex', 'config.toml'), 'developer_instructions = "be terse"\n')
+    expect((await start(input(sp, { agent: 'codex' }))).ok).toBe(true)
+    expect(await has(join(sessionDir(t.paths, store.state.sessions[0].id), 'codex-note.toml'))).toBe(false)
+  })
+
+  test('a helper runs its parent\'s agent unless it asks for another', async () => {
+    const { sp } = await addRepo()
+    expect((await start(input(sp, { agent: 'codex', title: 'Parent' }))).ok).toBe(true)
+    const parent = store.state.sessions[0]
+    expect((await start(input(sp, { title: 'Child', createdBy: parent.id }))).ok).toBe(true)
+    expect(store.state.sessions.find((x) => x.title === 'Child')?.agent).toBe('codex')
+    expect((await start(input(sp, { title: 'Claude child', createdBy: parent.id, agent: 'claude' }))).ok).toBe(true)
+    expect(store.state.sessions.find((x) => x.title === 'Claude child')?.agent).toBeUndefined()
+  })
+
+  test('on an added Codex account: CODEX_HOME is its folder, which links what the default one shares', async () => {
+    const { sp } = await addRepo()
+    const def = join(t.tmp, '.codex')
+    await mkdir(join(def, 'sessions'), { recursive: true })
+    await writeFile(join(def, 'config.toml'), 'model = "x"\n')
+    await writeFile(join(def, 'auth.json'), '{"secret":1}')
+    const acct = join(t.paths.codexAccountsDir, 'cdx_abcdefgh')
+    await store.update((d) => {
+      d.settings.codexAccounts = [{ id: 'cdx_abcdefgh', dir: acct, addedAt: 0 }]
+      d.settings.activeCodexAccount = 'cdx_abcdefgh'
+    })
+    expect((await start(input(sp, { agent: 'codex' }))).ok).toBe(true)
+    const s = store.state.sessions[0]
+    expect(s.account).toBe('cdx_abcdefgh')
+    expect(await read(s, 'env.sh')).toContain(`export CODEX_HOME='${await realpath(acct)}'`)
+    expect(await realpath(join(acct, 'sessions'))).toBe(await realpath(join(def, 'sessions')))
+    expect(await realpath(join(acct, 'config.toml'))).toBe(await realpath(join(def, 'config.toml')))
+    expect(await has(join(acct, 'auth.json'))).toBe(false) // never the login
+    // A Claude session started now is on Claude's active account (the default), not the Codex one.
+    expect((await start(input(sp, { title: 'Claude one' }))).ok).toBe(true)
+    expect(store.state.sessions.find((x) => x.title === 'Claude one')?.account).toBeUndefined()
+  })
+
+  test('refused where Codex is not installed', async () => {
+    const { sp } = await addRepo()
+    const none = await startSession(input(sp, { agent: 'codex' }), mkDeps({ paths: { ...t.paths, codexBin: join(t.tmp, 'no-codex') } }), () => {})
+    expect(none).toMatchObject({ ok: false, step: 'identity' })
+    expect(store.state.sessions).toHaveLength(0)
   })
 })

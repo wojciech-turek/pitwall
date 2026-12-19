@@ -1,6 +1,7 @@
 import { useUi, type MainTab } from '../state/ui'
 import { requestFocus } from '../terminal/termCache'
 import { baseName } from '@shared/base-name'
+import { useSnapStore } from '../state/snapshot'
 
 export default function TabStrip({ sessionId, tabs, active, serverRunning = false }: {
   sessionId: string; tabs: MainTab[]; active: string; serverRunning?: boolean
@@ -9,11 +10,13 @@ export default function TabStrip({ sessionId, tabs, active, serverRunning = fals
   const closeTab = useUi((s) => s.closeTab)
   const dirty = useUi((s) => s.dirty)
   const openDialog = useUi((s) => s.openDialog)
+  // The agent's terminal is named for the agent the session runs.
+  const agentTab = useSnapStore((s) => (s.snap?.sessions.find((x) => x.id === sessionId)?.agent === 'codex' ? 'Codex' : 'Claude'))
   return (
     <div className="tabstrip" role="tablist">
       {tabs.map((t) => {
         const isTerm = t.id === 'claude' || t.id === 'shell' || t.id === 'server'
-        const label = t.id === 'claude' ? 'Claude' : t.id === 'shell' ? 'Shell' : t.id === 'server' ? 'Server' : `${'kind' in t && t.kind === 'diff' ? 'Diff · ' : ''}${baseName((t as { path: string }).path)}`
+        const label = t.id === 'claude' ? agentTab : t.id === 'shell' ? 'Shell' : t.id === 'server' ? 'Server' : `${'kind' in t && t.kind === 'diff' ? 'Diff · ' : ''}${baseName((t as { path: string }).path)}`
         return (
           <div key={t.id} role="tab" aria-selected={t.id === active} data-testid={`tab-${isTerm ? t.id : t.id}`}
             className={`tab${t.id === active ? ' active' : ''}`}

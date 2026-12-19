@@ -925,8 +925,206 @@ describe('the PowerShell scripts are tried before each start of Claude (exec-for
 test('the words match the shell launcher (resources/bin/pitwall-launch), so both platforms say the same', () => {
   const script = readFileSync(resolve(__dirname, '../../resources/bin/pitwall-launch'), 'utf8')
   expect(script).toContain(`echo "${MESSAGES.setup('$PITWALL_SETUP_COMMAND')}"`)
-  expect(script).toContain(`echo "${MESSAGES.setupFailed('$rc' as unknown as number)}"`)
+  // (The script names the session's agent with $(agent_name): Claude or Codex.)
+  expect(script).toContain(`echo "${MESSAGES.setupFailed('$rc' as unknown as number, '$(agent_name)')}"`)
   expect(script).toContain(`echo "${MESSAGES.resumeFailed()}"`)
-  expect(script).toContain(`echo "${MESSAGES.exited('$rc' as unknown as number)}"`)
+  expect(script).toContain(`echo "${MESSAGES.exited('$rc' as unknown as number, '$(agent_name)')}"`)
   expect(script).toContain(`echo "${MESSAGES.noToken('$PITWALL_GH_ACCOUNT').replace(/`/g, '\\`')}"`)
+})
+
+describe('the host launcher running Codex (Windows, and macOS without tmux)', () => {
+  const CID = '01a2866b-af94-74b3-8121-4f5ca421caf8'
+  const codexVars = (): Record<string, string> => ({
+    ...baseVars(), PITWALL_GH_ACCOUNT: '', PITWALL_AGENT: 'codex', PITWALL_CODEX_BIN: '/bin/codex', CODEX_HOME: join(dir, 'codex-home')
+  })
+  const rollout = (): void => {
+    mkdirSync(join(dir, 'codex-home', 'sessions', '2026', '12', '18'), { recursive: true })
+    writeFileSync(join(dir, 'codex-home', 'sessions', '2026', '12', '18', `rollout-2026-12-18T00-52-11-${CID}.jsonl`), '')
+  }
+  beforeEach(() => {
+    writeEnv(codexVars())
+    writeFileSync(join(sd, 'claude-id'), '\n')
+    writeFileSync(join(sd, 'codex-hooks.toml'), '{SessionStart=[]}\n')
+  })
+
+  test('a new conversation: the hooks, no shared server, no update prompt; nothing else unless asked', async () => {
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    const p = lastPty()
+    expect(p.file).toBe('/bin/codex')
+    expect(p.args).toEqual(['--no-daemon', '-c', 'hooks={SessionStart=[]}', '-c', 'check_for_update_on_startup=false'])
+    expect(eventList()[0]).toMatchObject({ e: 'pitwall:launch', mode: 'new', agent: 'codex' })
+    p.exit(0)
+    await until(() => screen.includes(MESSAGES.exited(0, 'Codex')), 'Codex exited')
+    expect(screen).toContain('Codex exited (code 0). Press Enter to resume.')
+  })
+
+  test('the agent note and bypass are passed at every start', async () => {
+    writeEnv({ ...codexVars(), PITWALL_BYPASS_PERMISSIONS: '1' })
+    writeFileSync(join(sd, 'codex-note.toml'), '"Use pitwall new."\n')
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    expect(lastPty().args).toEqual([
+      '--no-daemon', '-c', 'hooks={SessionStart=[]}', '-c', 'check_for_update_on_startup=false',
+      '-c', 'developer_instructions="Use pitwall new."', '--dangerously-bypass-approvals-and-sandbox'
+    ])
+  })
+
+  test('the recorded conversation is resumed when its rollout exists', async () => {
+    rollout()
+    writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    const args = lastPty().args as string[]
+    expect(args[0]).toBe('resume')
+    expect(args.at(-1)).toBe(CID)
+    expect(eventList()[0]).toMatchObject({ e: 'pitwall:launch', mode: 'resume', agent: 'codex' })
+  })
+
+  test('an id with no rollout: a new conversation, saying so', async () => {
+    writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    expect((lastPty().args as string[])[0]).toBe('--no-daemon')
+    expect(screen).toContain(MESSAGES.resumeFailed())
+  })
+
+  test('just moved to an account that can\'t see the conversation: move-failed, and no Codex starts', async () => {
+    writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
+    writeFileSync(join(sd, 'moved-from'), 'default\n')
+    launcher().start()
+    await until(() => screen.includes(MESSAGES.exited(1, 'Codex')), 'exit message')
+    expect(spawned).toHaveLength(0)
+    expect(eventList().map((e) => e.e)).toEqual(['pitwall:move-failed', 'pitwall:exited'])
+  })
+
+  test('a first prompt (the handoff of a switch): after "--", given once, said in the launch', async () => {
+    writeFileSync(join(sd, 'initial-prompt.txt'), "- You're taking over. Read the handoff first.\n")
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    expect(lastPty().args).toEqual([
+      '--no-daemon', '-c', 'hooks={SessionStart=[]}', '-c', 'check_for_update_on_startup=false', '--', "- You're taking over. Read the handoff first."
+    ])
+    expect(eventList().slice(0, 2)).toMatchObject([{ e: 'pitwall:launch', mode: 'new', agent: 'codex', prompt: true }, { e: 'pitwall:prompt-pending' }])
+    expect(existsSync(join(sd, 'initial-prompt.txt'))).toBe(false)
+    // Codex took it (SessionStart came with it): not given again.
+    appendFileSync(events, JSON.stringify({ c: 's_1', t: 50, e: 'SessionStart', sid: CID, agent: 'codex' }) + '\n')
+    lastPty().exit(0)
+    await until(() => screen.includes(MESSAGES.exited(0, 'Codex')), 'Codex exited')
+    expect(existsSync(join(sd, 'initial-prompt.sent'))).toBe(true)
+    expect(existsSync(join(sd, 'initial-prompt.txt'))).toBe(false)
+  })
+
+  test('a first prompt Codex never took (it exited before its SessionStart) is kept for the next start', async () => {
+    writeFileSync(join(sd, 'initial-prompt.txt'), 'the handoff')
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    lastPty().exit(1)
+    await until(() => screen.includes(MESSAGES.exited(1, 'Codex')), 'Codex exited')
+    expect(readFileSync(join(sd, 'initial-prompt.txt'), 'utf8')).toBe('the handoff')
+  })
+
+  test('back to its conversation with a prompt: `resume <flags> -- <id> <prompt>`', async () => {
+    rollout()
+    writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
+    writeFileSync(join(sd, 'initial-prompt.txt'), "You're back on this session's work.")
+    launcher().start()
+    await until(() => spawned.length === 1, 'codex started')
+    expect(lastPty().args).toEqual([
+      'resume', '--no-daemon', '-c', 'hooks={SessionStart=[]}', '-c', 'check_for_update_on_startup=false', '--', CID, "You're back on this session's work."
+    ])
+    expect(eventList()[0]).toMatchObject({ e: 'pitwall:launch', mode: 'resume', agent: 'codex', prompt: true })
+  })
+
+  describe('Windows: the hook is tried first, as Claude\'s is', () => {
+    const PS = 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+    const winVars = () => ({
+      ...codexVars(), PITWALL_CODEX_BIN: 'codex', PATH: 'C:\\stub',
+      PITWALL_CODEX_HOOK: `"${PS}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\\Pitwall\\bin\\pitwall-hook.ps1" "${events}" s_1 codex`
+    })
+    const isFile = (p: string) => p.toLowerCase() === 'c:\\stub\\codex.cmd'
+    const env = { Path: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe' }
+
+    test('it runs: Codex gets the hooks; the hook was tried with its own PowerShell and script, "codex" left out', async () => {
+      writeEnv(winVars())
+      const probes: Array<{ file: string; args: string[] }> = []
+      launcher({ platform: 'win32', env, isFile, runProbe: async (file, args, input) => {
+        probes.push({ file, args })
+        appendFileSync(args[6], `{"c":"probe","t":1,"e":"${JSON.parse(input).hook_event_name}"}\n`)
+        return { rc: 0 }
+      } }).start()
+      await until(() => spawned.length === 1, 'codex')
+      expect(probes).toHaveLength(1)
+      expect(probes[0].file).toBe(PS)
+      expect(probes[0].args.slice(0, 6)).toEqual(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Pitwall\\bin\\pitwall-hook.ps1'])
+      expect(lastPty().args).toContain('hooks=')
+      expect(eventList().some((e) => e.e === 'pitwall:warning')).toBe(false)
+    })
+
+    test("Codex's conversations are looked for in the user's profile folder (as Codex keeps them), whatever HOME says", async () => {
+      const profile = join(dir, 'profile')
+      mkdirSync(join(profile, '.codex', 'sessions', '2026', '12', '18'), { recursive: true })
+      writeFileSync(join(profile, '.codex', 'sessions', '2026', '12', '18', `rollout-2026-12-18T00-52-11-${CID}.jsonl`), '')
+      const vars: Record<string, string> = { ...winVars() }
+      delete vars.CODEX_HOME
+      writeEnv({ ...vars, PITWALL_CODEX_HOOK: '' })
+      writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
+      launcher({ platform: 'win32', env: { ...env, HOME: join(dir, 'elsewhere'), USERPROFILE: profile }, isFile }).start()
+      await until(() => spawned.length === 1, 'codex')
+      // (Through cmd.exe: the first argument after codex.cmd, escaped.)
+      expect(String(lastPty().args)).toMatch(/codex\.cmd \S*resume\S* /)
+      expect(String(lastPty().args)).toContain(CID)
+      expect(screen).not.toContain(MESSAGES.resumeFailed())
+    })
+
+    test("it doesn't (an execution policy): Codex starts without Pitwall's hooks, and says so", async () => {
+      const script = join(dir, 'pitwall-hook.ps1')
+      writeFileSync(script, '')
+      writeEnv({ ...winVars(), PITWALL_CODEX_HOOK: `"${PS}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${script}" "${events}" s_1 codex` })
+      launcher({ platform: 'win32', env, isFile, runProbe: async () => ({ rc: 1, stderr: 'about_Execution_Policies' }) }).start()
+      await until(() => spawned.length === 1, 'codex')
+      expect(lastPty().args).not.toContain('hooks=')
+      expect(lastPty().args).toContain('check_for_update_on_startup=false')
+      expect(screen).toContain(WARNINGS.scripts(SCRIPT_TROUBLE.policy))
+      expect(eventList().find((e) => e.e === 'pitwall:warning')).toMatchObject({ kind: 'scripts', msg: WARNINGS.scripts(SCRIPT_TROUBLE.policy) })
+    })
+  })
+
+  test('PITWALL_AGENT inherited from the host never makes a Claude session run Codex', async () => {
+    writeEnv(baseVars())
+    writeFileSync(join(sd, 'claude-id'), `${ID}\n`)
+    launcher({ env: { PATH: '/usr/bin', HOME: dir, PITWALL_AGENT: 'codex' } }).start()
+    await until(() => spawned.length === 1, 'claude started')
+    expect(lastPty().file).toBe('/bin/claude')
+  })
+})
+
+describe('Claude after a switch of agent (a handoff)', () => {
+  test('a new conversation: the prompt last after "--" (no --add-dir for the handoff: Claude would ask to trust it)', async () => {
+    mkdirSync(join(sd, 'handoff'))
+    writeFileSync(join(sd, 'initial-prompt.txt'), "You're taking over from Codex.")
+    launcher().start()
+    await until(() => spawned.length === 1, 'claude started')
+    expect(lastPty().args).toEqual([
+      '--session-id', ID, '--settings', join(sd, 'hooks.json'), '--name', TITLE, '--', "You're taking over from Codex."
+    ])
+    expect(eventList().slice(0, 2)).toMatchObject([{ e: 'pitwall:launch', mode: 'new', prompt: true }, { e: 'pitwall:prompt-pending' }])
+  })
+
+  test('back to its conversation: --resume with the prompt', async () => {
+    writeFileSync(join(sd, 'started'), '')
+    writeFileSync(join(sd, 'initial-prompt.txt'), "You're back on this session's work.")
+    launcher().start()
+    await until(() => spawned.length === 1, 'claude started')
+    expect(lastPty().args).toEqual(['--resume', ID, '--settings', join(sd, 'hooks.json'), '--', "You're back on this session's work."])
+    expect(eventList()[0]).toMatchObject({ e: 'pitwall:launch', mode: 'resume', prompt: true })
+  })
+
+  test('no prompt waiting: nothing extra (as before switching existed)', async () => {
+    writeFileSync(join(sd, 'started'), '')
+    launcher().start()
+    await until(() => spawned.length === 1, 'claude started')
+    expect(lastPty().args).toEqual(['--resume', ID, '--settings', join(sd, 'hooks.json')])
+    expect(eventList()[0].prompt).toBeUndefined()
+  })
 })

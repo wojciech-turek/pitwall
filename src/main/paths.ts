@@ -8,6 +8,10 @@ export interface AppPaths {
   usageFile: string
   /** Where the folders of Claude accounts added in Pitwall live (one each). */
   claudeAccountsDir: string
+  /** Where the CODEX_HOME folders of Codex accounts added in Pitwall live (one each). */
+  codexAccountsDir: string
+  /** Last known Codex usage per account, shown again after a restart. */
+  codexUsageFile: string
   /** The last update check, so a relaunch doesn't ask GitHub again within a day. */
   updatesFile: string
   sessionsDir: string
@@ -21,6 +25,8 @@ export interface AppPaths {
   sshDir: string
   tmuxSocket: string
   claudeBin: string
+  /** OpenAI's Codex CLI (PITWALL_CODEX_BIN, else `codex` on PATH). */
+  codexBin: string
   /** PITWALL_TMUX_BIN: an absolute tmux path, or `none` (act as if tmux isn't installed). '' = look on PATH. */
   tmuxBin: string
   ghBin: string
@@ -48,6 +54,8 @@ export function resolvePaths(
     stateFile: join(dataDir, 'state.json'),
     usageFile: join(dataDir, 'usage.json'),
     claudeAccountsDir: join(dataDir, 'claude-accounts'),
+    codexAccountsDir: join(dataDir, 'codex-accounts'),
+    codexUsageFile: join(dataDir, 'codex-usage.json'),
     updatesFile: join(dataDir, 'updates.json'),
     sessionsDir: join(dataDir, 'sessions'),
     binDir: join(dataDir, 'bin'),
@@ -58,6 +66,7 @@ export function resolvePaths(
     sshDir: env.PITWALL_SSH_DIR || join(home, '.ssh'),
     tmuxSocket: env.PITWALL_TMUX_SOCKET || `pitwall${suffix}`,
     claudeBin: env.PITWALL_CLAUDE_BIN || 'claude',
+    codexBin: env.PITWALL_CODEX_BIN || 'codex',
     tmuxBin: env.PITWALL_TMUX_BIN || '',
     ghBin: env.PITWALL_GH_BIN || 'gh',
     testPickFolder: env.PITWALL_TEST_PICK_FOLDER || undefined,

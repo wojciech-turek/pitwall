@@ -13,6 +13,11 @@
  *   failed resume never falls back while its transcript exists (Claude's error stands; Enter resumes again);
  * - a session started in bypass permissions mode (PITWALL_BYPASS_PERMISSIONS) gets --permission-mode bypassPermissions
  *   at every start, since Claude doesn't keep the mode across --resume;
+ * - a Codex session (PITWALL_AGENT=codex) runs Codex instead, as the script's run_codex does: resumed when its
+ *   rollout exists, else new; never through Codex's shared background server. On Windows its hook is tried first, as
+ *   Claude's is, and Codex starts without Pitwall's hooks when it doesn't run;
+ * - a first prompt (initial-prompt.txt: the handoff when a session switches agent) goes to the agent once, whether it
+ *   starts a conversation or resumes one, and is kept for the next start if the agent never began;
  * - when Claude exits: "Press Enter to resume.", and Enter relaunches it. End of input (Ctrl+D) or Ctrl+C at that
  *   prompt ends the terminal, as they end the script's `read`.
  * Beyond the script: what it prints that matters (signed out of GitHub, setup failed, couldn't resume) is also logged
@@ -24,11 +29,12 @@
  * Everything that touches the outside world (the pty, gh, the file system for PATH lookups) is injected.
  */
 import { execFile } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { deleteEnv, envValue, mergeEnv, windowsCommand, windowsShellCommand, type IsFile } from './win-command'
+import { codexHasRollout } from '../main/codex'
 
 export type LauncherKind = 'claude' | 'shell'
 /** What the app asks for: run this session's Claude (or its Shell tab) from its session folder. */
@@ -89,9 +95,9 @@ export const CLAUDE_CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKE
 /** The words the shell launcher uses (resources/bin/pitwall-launch); a test keeps the two in step. */
 export const MESSAGES = {
   setup: (cmd: string) => `▸ Running setup: ${cmd}`,
-  setupFailed: (rc: number) => `▸ Setup command failed (exit ${rc}). Starting Claude anyway.`,
+  setupFailed: (rc: number, agent = 'Claude') => `▸ Setup command failed (exit ${rc}). Starting ${agent} anyway.`,
   resumeFailed: () => "Couldn't resume the previous conversation — starting a new one.",
-  exited: (rc: number) => `Claude exited (code ${rc}). Press Enter to resume.`,
+  exited: (rc: number, agent = 'Claude') => `${agent} exited (code ${rc}). Press Enter to resume.`,
   noToken: (account: string) =>
     `pitwall: couldn't get a GitHub token for ${account} — gh commands will run signed out. Check \`gh auth status\`.`
 }
@@ -254,18 +260,23 @@ export class Launcher {
     for (;;) {
       const rc = await this.runClaude()
       if (this.stopping) return this.finish(rc)
-      this.print(MESSAGES.exited(rc))
+      this.print(MESSAGES.exited(rc, this.agentName))
       const key = await this.waitForKey()
       if (key === 'eof' || key === 'stopped') return this.finish(0)
       if (key === 'interrupt') return this.finish(130)
     }
   }
 
+  /** "Claude" or "Codex": the agent of the last launch's env. */
+  private agentName = 'Claude'
+
   /** One launch or resume, like the script's run_claude; returns Claude's exit code. */
   private async runClaude(): Promise<number> {
     this.warnings = []
     this.launched = false
     const env = await this.launchEnv()
+    const codex = env.PITWALL_AGENT === 'codex'
+    this.agentName = codex ? 'Codex' : 'Claude'
     const setup = envValue(env, 'PITWALL_SETUP_COMMAND', this.o.platform)
     const done = this.file('setup-done')
     if (setup && !existsSync(done) && !this.stopping) {
@@ -273,23 +284,29 @@ export class Launcher {
       const rc = await this.runShellCommand(setup, env)
       if (this.stopping) return rc // killed during setup: it runs again next time, as with the script
       if (rc !== 0) {
-        this.print(MESSAGES.setupFailed(rc))
+        this.print(MESSAGES.setupFailed(rc, this.agentName))
         this.warn(env, 'setup', WARNINGS.setup(rc))
       }
       writeFileSync(done, '')
     }
     if (this.stopping) return 129
+    if (codex) {
+      const rc = await this.runCodex(env)
+      if (!this.stopping) this.logEvent(env, { e: 'pitwall:exited', code: rc })
+      return rc
+    }
     const { file: settings, hooks } = await this.settingsFile(env)
     if (this.stopping) return 129
     const id = readFileSync(this.file('claude-id'), 'utf8').trim()
     let rc: number
     if (!existsSync(this.file('started'))) {
       writeFileSync(this.file('started'), '')
-      rc = await this.launchNew(id, settings, env)
+      rc = await this.launchNew(id, settings, env, hooks)
     } else {
       const before = this.eventLines(env).length
-      this.logLaunch(env, 'resume')
-      rc = await this.startClaude(['--resume', id, '--settings', settings], env)
+      const taken = this.takePrompt(env, 'resume')
+      rc = await this.startClaude(['--resume', id, '--settings', settings], env, taken.prompt)
+      this.keepPrompt(env, taken, hooks)
       // Did that conversation start? SessionStart says so; with the hooks off there's none, so its transcript does.
       // A conversation continued from outside Pitwall whose transcript exists counts as started: never start over it.
       const continued = existsSync(this.file('continue-note.txt'))
@@ -305,7 +322,7 @@ export class Launcher {
         this.logEvent(env, { e: 'pitwall:exited', code: rc })
         this.print(MESSAGES.resumeFailed())
         this.warn(env, 'resume', WARNINGS.resume())
-        rc = await this.launchNew(id, settings, env)
+        rc = await this.launchNew(id, settings, env, hooks)
       }
     }
     // Killed: the script dies with its terminal and logs nothing more.
@@ -313,14 +330,123 @@ export class Launcher {
     return rc
   }
 
-  private launchNew(id: string, settings: string, env: Record<string, string>): Promise<number> {
-    this.logLaunch(env, 'new')
-    const title = envValue(env, 'PITWALL_TITLE', this.o.platform) ?? ''
-    return this.startClaude(['--session-id', id, '--settings', settings, '--name', title], env)
+  /**
+   * Codex, as the script's run_codex: its conversation resumed when its rollout exists (Codex reports a resume only at
+   * the next prompt, so that is decided before it starts), else a new one. Right after a move, a conversation the new
+   * account can't see is a failed move (the app puts the session back), never a new conversation.
+   */
+  private async runCodex(env: Record<string, string>): Promise<number> {
+    writeFileSync(this.file('started'), '')
+    const id = readFileSync(this.file('claude-id'), 'utf8').trim()
+    // (Codex's own default, as Claude's: the user's profile folder on Windows, whatever HOME says.)
+    const profile = envValue(env, this.o.platform === 'win32' ? 'USERPROFILE' : 'HOME', this.o.platform) || homedir()
+    const home = envValue(env, 'CODEX_HOME', this.o.platform) || join(profile, '.codex')
+    const hooks = await this.codexHooksRun(env)
+    if (this.stopping) return 129
+    if (id && codexHasRollout(home, id)) {
+      const taken = this.takePrompt(env, 'resume', { agent: 'codex' })
+      // After "--", so a prompt starting with a dash (a markdown bullet) is never read as an option.
+      const rc = await this.startCodex(['resume', ...this.codexFlags(env, hooks), ...(taken.prompt ? ['--', id, taken.prompt] : [id])], env)
+      this.keepPrompt(env, taken, hooks)
+      return rc
+    }
+    if (id && existsSync(this.file('moved-from'))) {
+      this.logEvent(env, { e: 'pitwall:move-failed', code: 1 })
+      return 1
+    }
+    if (id) {
+      this.print(MESSAGES.resumeFailed())
+      this.warn(env, 'resume', WARNINGS.resume())
+    }
+    const taken = this.takePrompt(env, 'new', { agent: 'codex' })
+    const rc = await this.startCodex([...this.codexFlags(env, hooks), ...(taken.prompt ? ['--', taken.prompt] : [])], env)
+    this.keepPrompt(env, taken, hooks)
+    return rc
   }
 
-  /** Claude with these arguments, the note of a conversation continued from outside Pitwall, and bypass (as the script). */
-  private startClaude(args: string[], env: Record<string, string>): Promise<number> {
+  /**
+   * Windows: whether Codex's hook runs, tried as Claude's is (the PowerShell hook, on a probe payload), before each
+   * start. When it doesn't, Codex starts without Pitwall's hooks (an execution policy must never get in its way) and
+   * a warning says so. Elsewhere the hook is the sh script: nothing to try.
+   */
+  private async codexHooksRun(env: Record<string, string>): Promise<boolean> {
+    if (this.o.platform !== 'win32' || !existsSync(this.file('codex-hooks.toml'))) return true
+    const line = envValue(env, 'PITWALL_CODEX_HOOK', this.o.platform) ?? ''
+    const words = [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2])
+    const at = words.indexOf('-File')
+    if (at < 1 || at + 1 >= words.length) return true
+    const ok: Tried = await this.tryScripts(env, { powershell: words[0], args: words.slice(1, at + 2), statusLine: false })
+      .catch((e: unknown) => {
+        this.o.log?.(`PowerShell scripts couldn't be tried: ${msg(e)}`)
+        return { hooks: false, statusLine: false }
+      })
+    if (!ok.hooks) {
+      this.print(`pitwall: ${WARNINGS.scripts(ok.why)}`)
+      this.warn(env, 'scripts', WARNINGS.scripts(ok.why))
+    }
+    return ok.hooks
+  }
+
+  /**
+   * The first prompt, as the script's take_prompt: given once (renamed, so a relaunch never repeats it), and said in
+   * the launch (Codex, which reports nothing at its prompt, isn't idle then) and with pitwall:prompt-pending.
+   */
+  private takePrompt(env: Record<string, string>, mode: 'new' | 'resume', extra: Record<string, string> = {}): Taken {
+    const file = this.file('initial-prompt.txt')
+    let prompt = ''
+    try {
+      prompt = readFileSync(file, 'utf8').replace(/\n+$/, '')
+      renameSync(file, this.file('initial-prompt.sent'))
+    } catch {
+      prompt = '' // none
+    }
+    this.logLaunch(env, mode, prompt ? { ...extra, prompt: true } : extra)
+    if (prompt) this.logEvent(env, { e: 'pitwall:prompt-pending' })
+    return { prompt, from: this.eventLines(env).length }
+  }
+
+  /**
+   * As the script's keep_prompt: no SessionStart since the prompt was taken (the agent never began), so it's kept for
+   * the next start. With the hooks off nothing would ever say so: it counts as given.
+   */
+  private keepPrompt(env: Record<string, string>, taken: Taken, hooks: boolean): void {
+    if (!taken.prompt || !hooks) return
+    const sent = this.file('initial-prompt.sent')
+    if (!existsSync(sent) || this.eventLines(env).slice(taken.from).some(isSessionStart)) return
+    try { renameSync(sent, this.file('initial-prompt.txt')) } catch { /* left as sent */ }
+  }
+
+  /**
+   * What every start of Codex gets, as the script's start_codex: Pitwall's hooks and their trust, no shared background
+   * server (its commands would run without the session's identity), no update prompt, the agent note, and bypass.
+   */
+  private codexFlags(env: Record<string, string>, withHooks: boolean): string[] {
+    const hooks = withHooks ? readIfAny(this.file('codex-hooks.toml')).trim() : ''
+    const note = readIfAny(this.file('codex-note.toml')).trim()
+    return [
+      '--no-daemon', ...(hooks ? ['-c', `hooks=${hooks}`] : []), '-c', 'check_for_update_on_startup=false',
+      ...(note ? ['-c', `developer_instructions=${note}`] : []),
+      ...(env.PITWALL_BYPASS_PERMISSIONS ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
+    ]
+  }
+
+  private startCodex(args: string[], env: Record<string, string>): Promise<number> {
+    return this.run(envValue(env, 'PITWALL_CODEX_BIN', this.o.platform) || 'codex', args, env)
+  }
+
+  private async launchNew(id: string, settings: string, env: Record<string, string>, hooks: boolean): Promise<number> {
+    const taken = this.takePrompt(env, 'new')
+    const title = envValue(env, 'PITWALL_TITLE', this.o.platform) ?? ''
+    const rc = await this.startClaude(['--session-id', id, '--settings', settings, '--name', title], env, taken.prompt)
+    this.keepPrompt(env, taken, hooks)
+    return rc
+  }
+
+  /**
+   * Claude with these arguments, the note of a conversation continued from outside Pitwall, bypass, and the first
+   * prompt last (as the script).
+   */
+  private startClaude(args: string[], env: Record<string, string>, prompt = ''): Promise<number> {
     const cont = this.file('continue-note.txt')
     const sys = this.file('system-note.txt')
     const note = existsSync(sys) ? sys : existsSync(cont) ? cont : null // (before system-note.txt, the continue note was it all)
@@ -328,12 +454,13 @@ export class Launcher {
     // Its exact name only: on Windows a project variable spelled another way must not turn it on.
     const bypass = env.PITWALL_BYPASS_PERMISSIONS ? ['--permission-mode', 'bypassPermissions'] : []
     const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : []), ...bypass]
-    return this.run(this.claudeBin(env), [...args, ...flags], env)
+    // After "--", so a prompt starting with a dash (a markdown bullet) is never read as an option.
+    return this.run(this.claudeBin(env), [...args, ...flags, ...(prompt ? ['--', prompt] : [])], env)
   }
 
   /** pitwall:launch, then this run's warnings again (the app clears its banners at each launch). */
-  private logLaunch(env: Record<string, string>, mode: 'new' | 'resume'): void {
-    this.logEvent(env, { e: 'pitwall:launch', mode })
+  private logLaunch(env: Record<string, string>, mode: 'new' | 'resume', extra: Record<string, string | boolean> = {}): void {
+    this.logEvent(env, { e: 'pitwall:launch', mode, ...extra })
     this.launched = true
     for (const w of this.warnings) this.logEvent(env, { e: 'pitwall:warning', kind: w.kind, msg: w.msg })
   }
@@ -382,15 +509,27 @@ export class Launcher {
    * into a scratch folder. Only for exec-form hooks (Windows): sh scripts elsewhere need no such check. A try that
    * times out is made once more (the first PowerShell after a restart, or under a busy scanner, can be slow).
    */
-  private async tryScripts(env: Record<string, string>): Promise<Tried> {
-    const settings = JSON.parse(readFileSync(this.file('hooks.json'), 'utf8')) as {
-      hooks?: { SessionStart?: Array<{ hooks?: Array<{ command?: unknown; args?: unknown }> }> }; statusLine?: unknown
+  private async tryScripts(
+    env: Record<string, string>, target?: { powershell: string; args: string[]; statusLine: boolean }
+  ): Promise<Tried> {
+    let powershell: string
+    let args: string[]
+    let settings: { statusLine?: unknown }
+    if (target) {
+      ;({ powershell, args } = target)
+      settings = target.statusLine ? { statusLine: true } : {}
+    } else {
+      const json = JSON.parse(readFileSync(this.file('hooks.json'), 'utf8')) as {
+        hooks?: { SessionStart?: Array<{ hooks?: Array<{ command?: unknown; args?: unknown }> }> }; statusLine?: unknown
+      }
+      const hook = json.hooks?.SessionStart?.[0]?.hooks?.[0]
+      if (typeof hook?.command !== 'string' || !Array.isArray(hook.args)) return { hooks: true, statusLine: true }
+      powershell = hook.command
+      args = hook.args.map(String)
+      settings = json
     }
-    const hook = settings.hooks?.SessionStart?.[0]?.hooks?.[0]
-    const args = hook?.args
-    const at = Array.isArray(args) ? args.indexOf('-File') : -1
-    if (typeof hook?.command !== 'string' || !Array.isArray(args) || at < 0 || at + 1 >= args.length) return { hooks: true, statusLine: true }
-    const powershell = hook.command
+    const at = args.indexOf('-File')
+    if (at < 0 || at + 1 >= args.length) return { hooks: true, statusLine: true }
     const probeEnv = { ...env }
     deleteEnv(probeEnv, 'PITWALL_USER_STATUSLINE', this.o.platform) // the user's own line isn't ours to try
     for (const k of TOKENS) deleteEnv(probeEnv, k, this.o.platform) // the scripts need none, and the probe's stderr is logged
@@ -445,8 +584,10 @@ export class Launcher {
     const session = this.readSessionEnv()
     const account = session.PITWALL_GH_ACCOUNT
     const base = { ...this.o.env }
-    // Bypass is the session's own choice (env.json), never inherited: a Pitwall started inside a bypass session has it.
+    // Bypass and the agent are the session's own choices (env.json), never inherited: a Pitwall started inside such a
+    // session has them.
     deleteEnv(base, 'PITWALL_BYPASS_PERMISSIONS', platform)
+    deleteEnv(base, 'PITWALL_AGENT', platform)
     // On an added Claude account, inherited credentials go; the session's own variables go on top, so one the project set stays.
     if (session.PITWALL_CLAUDE_ACCOUNT) for (const k of CLAUDE_CREDENTIAL_VARS) deleteEnv(base, k, platform)
     if (!account) return mergeEnv(base, session, platform)
@@ -585,7 +726,7 @@ export class Launcher {
     }
   }
 
-  private logEvent(env: Record<string, string>, ev: Record<string, string | number>): void {
+  private logEvent(env: Record<string, string>, ev: Record<string, string | number | boolean>): void {
     const f = this.eventsFile(env)
     if (!f) return
     const line = JSON.stringify({ c: envValue(env, 'PITWALL_SESSION_ID', this.o.platform) ?? '', t: this.now(), ...ev }) + '\n'
@@ -611,6 +752,9 @@ function isSessionStart(line: string): boolean {
 
 /** What trying the scripts found; `why` is the banner's reason, when it's known. */
 interface Tried { hooks: boolean; statusLine: boolean; why?: string }
+
+/** A first prompt taken for a start ('' for none), and how many event lines there were then. */
+interface Taken { prompt: string; from: number }
 
 /** The reason for the banner, from how the script failed and what it (or PowerShell) said; undefined: see host.log. */
 function scriptTrouble(r: ProbeRun, said: string, missing: boolean): string | undefined {

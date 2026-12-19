@@ -14,8 +14,9 @@ export type Parsed =
   | { cmd: string; json: boolean; request: Request; promptFile?: string }
 
 export const USAGE = `Usage:
-  pitwall new <title> [--prompt TEXT | --prompt-file PATH] [--branch NAME] [--base BRANCH] [--json]
-      Start a session on its own branch and worktree, optionally with a first prompt.
+  pitwall new <title> [--prompt TEXT | --prompt-file PATH] [--branch NAME] [--base BRANCH] [--agent claude|codex] [--json]
+      Start a session on its own branch and worktree, optionally with a first prompt. It runs the same agent
+      as this session (Claude Code or Codex) unless --agent says otherwise.
   pitwall list [--json]
       Sessions in this folder.
   pitwall status <id> [--json]
@@ -34,7 +35,7 @@ run it again if it times out (exit 124).
 `
 
 const VALUE_FLAGS: Record<string, string[]> = {
-  new: ['--prompt', '--prompt-file', '--branch', '--base'],
+  new: ['--prompt', '--prompt-file', '--branch', '--base', '--agent'],
   wait: ['--timeout']
 }
 
@@ -68,7 +69,10 @@ export function parseArgs(argv: string[]): Parsed {
     case 'new': {
       if (pos.length !== 1 || !pos[0].trim()) return { error: 'pitwall new needs a title: pitwall new "<title>" --prompt "<task>".' }
       if (flags.has('--prompt') && flags.has('--prompt-file')) return { error: 'Use --prompt or --prompt-file, not both.' }
+      const agent = str('--agent')
+      if (agent !== undefined && agent !== 'claude' && agent !== 'codex') return { error: '--agent is claude or codex.' }
       const args: Record<string, unknown> = { title: pos[0] }
+      if (agent !== undefined) args.agent = agent
       for (const [flag, key] of [['--prompt', 'prompt'], ['--branch', 'branch'], ['--base', 'base']] as const) {
         const v = str(flag)
         if (v !== undefined) args[key] = v

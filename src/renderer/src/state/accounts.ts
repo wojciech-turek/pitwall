@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { PitwallApi } from '@shared/api'
-import type { AccountView, ClaudeUsage, SessionView } from '@shared/types'
+import { agentOf, AGENT_NAME, type AccountView, type AgentKind, type ClaudeUsage, type SessionView } from '@shared/types'
 import { relativeTime } from './time'
 import type { DialogState } from './ui'
 
@@ -25,10 +25,18 @@ function start(): void {
   })
 }
 
-/** Every Claude account (the active one first); one IPC subscription for the whole renderer. */
+/** Every account of both agents (each agent's active one first); one IPC subscription for the whole renderer. */
 export function useAccounts(): AccountView[] {
   useEffect(start, [])
   return useAccountsStore((s) => s.accounts)
+}
+
+/** Whose an account is (rows from before Codex support say nothing: Claude's). */
+export const accountAgent = (a: Pick<AccountView, 'agent'>): AgentKind => a.agent ?? 'claude'
+
+/** One agent's accounts, in the order given. */
+export function accountsOf(accounts: AccountView[], agent: AgentKind): AccountView[] {
+  return accounts.filter((a) => accountAgent(a) === agent)
 }
 
 // ---- the panel beside the usage meters ---------------------------------------------------
@@ -51,6 +59,8 @@ export function panelMode(accounts: AccountView[]): 'empty' | 'single' | 'multi'
 
 export interface AccountRow {
   account: string; id?: string; label: string; active: boolean; usage?: ClaudeUsage
+  /** Codex: the plan ("Plus", "Team"…). */
+  plan?: string
   /** "updated 3h ago", or '' when the numbers are fresh (or there are none). */
   stale: string
   /** Another account that can be made the active one. */
@@ -68,9 +78,11 @@ export interface AccountRow {
 
 /** One row per account, in the order given (the active one first). `selected` is the session shown, if any. */
 export function panelRows(
-  accounts: AccountView[], selected: Pick<SessionView, 'account' | 'accountId' | 'accountPinned'> | undefined, now: number
+  accounts: AccountView[], selected: Pick<SessionView, 'account' | 'accountId' | 'accountPinned' | 'agent'> | undefined, now: number
 ): AccountRow[] {
   return accounts.map((a) => {
+    // The selected session says nothing about another agent's accounts.
+    const mine = selected !== undefined && agentOf(selected) === accountAgent(a)
     const added = a.id !== undefined && a.id !== 'default'
     const row: AccountRow = {
       account: a.account, label: a.label, active: a.active, stale: a.usage ? staleNote(a.usage.updatedAt, now) : '',
@@ -79,17 +91,20 @@ export function panelRows(
     }
     if (a.id !== undefined) row.id = a.id
     if (a.usage) row.usage = a.usage
+    if (a.plan) row.plan = a.plan
     if (added && a.sessions > 0) {
       row.removeWhy = `Move or archive the ${a.sessions === 1 ? 'session' : `${a.sessions} sessions`} using this account first.`
     }
-    if (selected?.accountPinned && selected.account === a.account) row.note = "Set by this session's project"
-    else if (selected?.accountId !== undefined && selected.accountId === a.id && !a.active) row.note = 'This session'
+    if (mine && selected.accountPinned && selected.account === a.account) row.note = "Set by this session's project"
+    else if (mine && selected.accountId !== undefined && selected.accountId === a.id && !a.active) row.note = 'This session'
     return row
   })
 }
 
 /** What the dialog after Switch asks, when sessions are running on another account. */
-export function switchPrompt(label: string, n: { now: number; later: number }): { title: string; body: string; warning: string } {
+export function switchPrompt(
+  label: string, n: { now: number; later: number }, agent: AgentKind = 'claude'
+): { title: string; body: string; warning: string } {
   const total = n.now + n.later
   const one = total === 1
   let body: string
@@ -99,7 +114,7 @@ export function switchPrompt(label: string, n: { now: number; later: number }): 
   return {
     title: `Move ${total} running ${one ? 'session' : 'sessions'} to ${label} too?`,
     body,
-    warning: 'Moving restarts Claude in each session. Anything it was running in the background stops.'
+    warning: `Moving restarts ${AGENT_NAME[agent]} in each session. Anything it was running in the background stops.`
   }
 }
 
@@ -108,28 +123,31 @@ export function switchPrompt(label: string, n: { now: number; later: number }): 
  * running on another account, a dialog then asks whether to move them too.
  */
 export async function switchAccount(
-  pitwall: Pick<PitwallApi, 'countMovable' | 'setActiveAccount'>, to: { id: string; label: string }, openDialog: (d: DialogState) => void
+  pitwall: Pick<PitwallApi, 'countMovable' | 'setActiveAccount'>, to: { id: string; label: string; agent?: AgentKind },
+  openDialog: (d: DialogState) => void
 ): Promise<void> {
-  const n = await pitwall.countMovable(to.id)
-  await pitwall.setActiveAccount(to.id, false)
+  const agent = to.agent ?? 'claude'
+  const n = await pitwall.countMovable(to.id, agent)
+  await pitwall.setActiveAccount(to.id, false, agent)
   if (n.now + n.later === 0) return
-  openDialog({ type: 'switch-account', accountId: to.id, label: to.label, now: n.now, later: n.later })
+  openDialog({ type: 'switch-account', accountId: to.id, label: to.label, now: n.now, later: n.later, agent })
 }
 
 // ---- a session's own account controls ----------------------------------------------------
 
-type SessionAccount = Pick<SessionView, 'accountId' | 'accountPinned' | 'moveTo' | 'moveWaiting' | 'moveError'>
+type SessionAccount = Pick<SessionView, 'accountId' | 'accountPinned' | 'moveTo' | 'moveWaiting' | 'moveError'> & Partial<Pick<SessionView, 'agent'>>
 
-/** The accounts a session can be moved to: every other one with an id. None when its project sets its own. */
+/** The accounts a session can be moved to: every other one of its agent's with an id. None when its project sets its own. */
 export function moveTargets(accounts: AccountView[], session: SessionAccount): AccountView[] {
   if (session.accountPinned || session.accountId === undefined) return []
-  return accounts.filter((a) => a.id !== undefined && a.id !== session.accountId)
+  return accountsOf(accounts, agentOf(session)).filter((a) => a.id !== undefined && a.id !== session.accountId)
 }
 
 /** What a session's header says about a move: it failed, it is waiting to happen, or it was made and hasn't started on the new account. */
 export function moveNotice(session: SessionAccount, accounts: AccountView[]): { kind: 'pending' | 'waiting' | 'failed'; text: string } | null {
   if (session.moveError) return { kind: 'failed', text: session.moveError }
-  const label = (id: string | undefined): string => accounts.find((a) => a.id !== undefined && a.id === id)?.label ?? 'another account'
+  const own = accountsOf(accounts, agentOf(session))
+  const label = (id: string | undefined): string => own.find((a) => a.id !== undefined && a.id === id)?.label ?? 'another account'
   if (session.moveWaiting) return { kind: 'waiting', text: `Waiting on ${label(session.accountId)}: check the terminal.` }
   if (session.moveTo !== undefined) return { kind: 'pending', text: `Moves to ${label(session.moveTo)} when it finishes.` }
   return null
@@ -141,7 +159,29 @@ export function bestOther(accounts: AccountView[], currentId: string | undefined
     const w = a.usage?.fiveHour
     return w && w.resetsAt > now ? w.usedPercentage : 0 // reset since, or never reported: empty
   }
-  return accounts
+  return accountsOf(accounts, 'claude')
     .filter((a) => a.id !== undefined && a.id !== currentId)
     .sort((a, b) => used(a) - used(b) || a.label.localeCompare(b.label))[0]
 }
+
+// ---- switching a session's agent ("Continue in …") ----------------------------------------
+
+/** Codex is installed: its accounts are listed (Pitwall lists none without `codex`). */
+export const codexInstalled = (accounts: AccountView[]): boolean => accounts.some((a) => accountAgent(a) === 'codex')
+
+/**
+ * The agent the session could continue in: the other one, when it's there (Codex needs installing; Claude always is).
+ * None while a switch waits, or while the session is being moved to another account.
+ */
+export function switchTarget(session: Pick<SessionView, 'agent' | 'switchTo' | 'movedFrom'>, codex: boolean): AgentKind | null {
+  if (session.switchTo !== undefined || session.movedFrom !== undefined) return null
+  const to: AgentKind = agentOf(session) === 'codex' ? 'claude' : 'codex'
+  return to === 'codex' && !codex ? null : to
+}
+
+/** "Continue in Codex", "Continue in Claude". */
+export const continueInLabel = (to: AgentKind): string => `Continue in ${AGENT_NAME[to]}`
+
+/** What a switch that waits for the session to be idle says. */
+export const switchPendingText = (session: Pick<SessionView, 'agent' | 'switchTo'>): string =>
+  `Will continue in ${AGENT_NAME[session.switchTo ?? 'codex']} when ${AGENT_NAME[agentOf(session)]} finishes its turn.`

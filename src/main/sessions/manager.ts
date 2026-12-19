@@ -2,10 +2,11 @@ import { accountKey, accountMissing, sessionAccountId, type AccountCtx } from '.
 import { writeFileAtomic } from '../atomic'
 import { readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { countStatuses, displayStatus, initialRuntime, reduceRuntime } from '@shared/runtime'
-import type {
-  AppSnapshot, ConversationList, ConversationMatch, DisplayStatus, HookEvent, NewSessionDefaults, NewSessionInput, Session,
-  SessionRuntime, SessionView, StartProgress, StartResult, TermKind
+import { countStatuses, displayStatus, eventAgent, initialRuntime, reduceRuntime } from '@shared/runtime'
+import {
+  agentOf, type AppSnapshot, type ConversationList, type ConversationMatch, type DisplayStatus, type HookEvent,
+  type NewSessionDefaults, type NewSessionInput, type Session, type SessionRuntime, type SessionView, type StartProgress,
+  type StartResult, type TermKind
 } from '@shared/types'
 import { isFile } from '../exec'
 import { historySources, SessionHistory } from '../history'
@@ -41,6 +42,9 @@ interface SessionAccount { key: string; id: string | null; missing: boolean }
 export const START_WARNING =
   'Claude hasn\'t reported in yet. If it\'s asking whether to trust this folder, choose "Yes, I trust this folder" — ' +
   'the default is "No, exit".'
+/** Codex given a first prompt (`pitwall new --prompt`) that it hasn't taken yet. */
+export const CODEX_START_WARNING =
+  'Codex hasn\'t taken its first prompt yet. If it\'s asking whether to trust this folder, or something else, answer it in the terminal.'
 
 interface Tracked {
   rt: SessionRuntime
@@ -440,14 +444,20 @@ export class SessionManager {
     return res
   }
 
-  /** Real Claude sits on a folder-trust prompt before any hook fires; say so if it stays silent. */
+  /**
+   * Real Claude sits on a folder-trust prompt before any hook fires; say so if it stays silent. Codex reports nothing
+   * until it takes a prompt, so only a Codex given a first prompt is expected to report in.
+   */
   private async warnIfSilent(id: string): Promise<void> {
     const seen = await this.waitForFirstEvent(id, this.deps.firstEventTimeoutMs ?? FIRST_EVENT_TIMEOUT_MS)
       .catch(() => false)
     const t = this.tracked.get(id)
+    const s = this.session(id)
     // Hooks that Windows wouldn't run say so themselves (a launcher warning): not a trust prompt.
-    if (seen || this.disposed || !t || t.rt.firstEventSeen || t.rt.warnings?.scripts || this.session(id)?.archivedAt !== undefined) return
-    this.warnings.set(id, START_WARNING)
+    if (seen || this.disposed || !t || !s || t.rt.firstEventSeen || t.rt.warnings?.scripts || s.archivedAt !== undefined) return
+    const codex = agentOf(s) === 'codex'
+    if (codex && !t.rt.promptPending) return
+    this.warnings.set(id, codex ? CODEX_START_WARNING : START_WARNING)
     this.publish()
   }
 
@@ -483,11 +493,13 @@ export class SessionManager {
       if (!s || this.disposed) return
       const tailer = new EventTailer(eventsFile(this.deps.paths, id), (e) => this.onLive(id, e))
       const t: Tracked = { rt: initialRuntime, tailer, viewedAt: s.lastViewedAt, inputSent: false, runSeen: new Map(), runFiles: new Map() }
-      const sids: string[] = [] // every conversation id the log mentions, in order
+      const sids: string[] = [] // every conversation id of the session's agent the log mentions, in order
+      const agent = agentOf(s)
       for (const e of await tailer.readAll()) {
         t.rt = reduceRuntime(t.rt, e)
         if (e.aid) t.runSeen.set(e.aid, e.t)
-        if (e.sid && e.sid !== sids.at(-1)) sids.push(e.sid)
+        // (A session that switched agent has the other agent's conversations in its log too.)
+        if (e.sid && e.sid !== sids.at(-1) && eventAgent(e) === agent) sids.push(e.sid)
       }
       if (this.disposed || this.tracking.get(id) !== p) return
       this.tracked.set(id, t)
@@ -547,7 +559,9 @@ export class SessionManager {
     const sid = sids.at(-1)
     const sidChanged = !!sid && sid !== s.claudeSessionId
     const before = s.pastClaudeIds ?? []
-    const past = sid ? pastIds(before, [s.claudeSessionId, ...sids]) : before
+    // Claude's earlier conversations are kept to be searched (Codex's aren't: their text isn't searched).
+    const claude = agentOf(s) === 'claude'
+    const past = sid && claude ? pastIds(before, [s.claudeSessionId, ...sids]) : before
     const pastChanged = past.join('\n') !== before.join('\n')
     const messageChanged = lastMessage !== undefined && lastMessage !== s.lastMessage
     if (!sidChanged && !pastChanged && !messageChanged) return
@@ -555,8 +569,10 @@ export class SessionManager {
       const x = d.sessions.find((y) => y.id === id)
       if (!x) return
       if (sid) {
-        x.pastClaudeIds = pastIds(x.pastClaudeIds ?? [], [x.claudeSessionId, ...sids])
-        if (x.pastClaudeIds.length === 0) delete x.pastClaudeIds
+        if (claude) {
+          x.pastClaudeIds = pastIds(x.pastClaudeIds ?? [], [x.claudeSessionId, ...sids])
+          if (x.pastClaudeIds.length === 0) delete x.pastClaudeIds
+        }
         x.claudeSessionId = sid
       }
       if (lastMessage !== undefined) x.lastMessage = lastMessage
@@ -582,7 +598,9 @@ export class SessionManager {
       this.warnings.delete(id)
       for (const w of [...(this.waiters.get(id) ?? [])]) w()
     }
-    void this.syncSid(id, e.sid ? [e.sid] : [], e.e === 'Stop' && e.msg != null ? e.msg : undefined).catch(() => {})
+    // Only the session's own agent's conversation: the one a switch stopped may still say goodbye.
+    const own = eventAgent(e) === agentOf(s)
+    void this.syncSid(id, e.sid && own ? [e.sid] : [], own && e.e === 'Stop' && e.msg != null ? e.msg : undefined).catch(() => {})
     if (before !== after && (after === 'needs_you' || after === 'unread')) this.maybeNotify(s, after, t.rt)
     this.updateBadge()
     for (const cb of [...this.eventCbs]) cb(id, e)
@@ -602,7 +620,8 @@ export class SessionManager {
         const running = new Set((t.rt.subagents ?? []).filter((x) => x.state === 'running').map((x) => x.id))
         for (const m of [t.runSeen, t.runFiles]) for (const k of m.keys()) if (!running.has(k)) m.delete(k)
         const s = this.session(id)
-        const account = s && this.accountOf(s)
+        // (Claude's transcripts only: Codex reports its subagents' ends itself.)
+        const account = s && agentOf(s) === 'claude' ? this.accountOf(s) : undefined
         const claudeId = t.rt.claudeSessionId ?? s?.claudeSessionId
         if (!s || !account || !claudeId) continue
         let found = false

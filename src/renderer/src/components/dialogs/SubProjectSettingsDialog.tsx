@@ -30,7 +30,7 @@ export default function SubProjectSettingsDialog({ subProjectId }: { subProjectI
           <input data-autofocus data-testid="setup-command" value={command} spellCheck={false}
             placeholder="pnpm install" onChange={(e) => setCommand(e.target.value)} />
         </label>
-        <p className="muted-text help">Runs once in each new worktree before Claude starts. $PITWALL_ROOT_PATH is the main folder.</p>
+        <p className="muted-text help">Runs once in each new worktree before the agent starts. $PITWALL_ROOT_PATH is the main folder.</p>
         <label>
           Dev server command
           <input data-testid="dev-command" value={devCommand} spellCheck={false}

@@ -37,6 +37,8 @@ export function settingsFrom(input: unknown, current: AppSettings): AppSettings 
   // Accounts are added, removed and switched by the app itself, never saved from the Settings dialog.
   if (current.claudeAccounts) out.claudeAccounts = current.claudeAccounts
   if (current.claudeAccounts?.some((a) => a.id === current.activeAccount)) out.activeAccount = current.activeAccount
+  if (current.codexAccounts) out.codexAccounts = current.codexAccounts
+  if (current.codexAccounts?.some((a) => a.id === current.activeCodexAccount)) out.activeCodexAccount = current.activeCodexAccount
   return out
 }
 

@@ -57,7 +57,7 @@ export default function ResumeDialog({ sessionId }: { sessionId: string }): Reac
     <Dialog title="Resume session" testId="resume-dialog" onClose={() => { if (failed) close() }} width={480}>
       <div className="form">
         <p className="muted-text">{[session?.title, sub?.name].filter(Boolean).join(' · ')}</p>
-        <StartProgressList steps={steps} folder={sub?.kind === 'folder'} />
+        <StartProgressList steps={steps} folder={sub?.kind === 'folder'} agent={session?.agent} />
         {failed && (
           <div className="dialog-actions">
             <button type="button" className="btn" onClick={close}>Close</button>

@@ -1,12 +1,17 @@
 #!/bin/sh
-# pitwall Claude window entrypoint: usage pitwall-launch <sessionDir>.
-# Each run of claude happens in a fresh subshell that sources env.sh and fetches the GitHub token into the
-# environment only, so an edited project identity applies from the next relaunch. Setup runs once.
+# pitwall agent window entrypoint: usage pitwall-launch <sessionDir>.
+# Each run of the session's agent (Claude Code, or Codex when env.sh sets PITWALL_AGENT=codex) happens in a fresh
+# subshell that sources env.sh and fetches the GitHub token into the environment only, so an edited project identity
+# applies from the next relaunch. Setup runs once.
 dir="$1"
 
+# "Claude" or "Codex", from the session's env.sh (the loop below runs outside the subshell that sources it).
+agent_name() { if grep -q "^export PITWALL_AGENT='codex'" "$dir/env.sh" 2>/dev/null; then echo Codex; else echo Claude; fi; }
+
 load_identity() {
-  # Bypass is the session's own choice (env.sh), never inherited: a Pitwall started inside a bypass session has it.
-  unset PITWALL_BYPASS_PERMISSIONS
+  # Bypass and the agent are the session's own choices (env.sh), never inherited: a Pitwall started inside such a
+  # session has them.
+  unset PITWALL_BYPASS_PERMISSIONS PITWALL_AGENT
   . "$dir/env.sh"
   # The `pitwall` command (load_identity runs in a fresh subshell per launch, so this never stacks).
   [ -n "$PITWALL_CLI_DIR" ] && PATH="$PITWALL_CLI_DIR:$PATH" && export PATH
@@ -57,6 +62,36 @@ start_claude() {
   "$PITWALL_CLAUDE_BIN" "$@"
 }
 
+# Codex with Pitwall's hooks (and their trust) for this run, never through Codex's shared background server (whose
+# commands would run without the session's identity), without its update prompt, with the agent note
+# (codex-note.toml) and bypass (Codex keeps neither across runs). $1 is "new" or "resume" (of conversation $id); either
+# gets $first_prompt, if set, last.
+start_codex() {
+  mode=$1
+  shift
+  set -- --no-daemon
+  if [ -e "$dir/codex-hooks.toml" ]; then set -- "$@" -c "hooks=$(cat "$dir/codex-hooks.toml")"; fi
+  set -- "$@" -c check_for_update_on_startup=false
+  if [ -e "$dir/codex-note.toml" ]; then set -- "$@" -c "developer_instructions=$(cat "$dir/codex-note.toml")"; fi
+  if [ -n "$PITWALL_BYPASS_PERMISSIONS" ]; then set -- "$@" --dangerously-bypass-approvals-and-sandbox; fi
+  # After "--", so a prompt starting with a dash (a markdown bullet) is never read as an option.
+  if [ "$mode" = resume ]; then
+    if [ -n "$first_prompt" ]; then set -- resume "$@" -- "$id" "$first_prompt"; else set -- resume "$@" "$id"; fi
+  elif [ -n "$first_prompt" ]; then
+    set -- "$@" -- "$first_prompt"
+  fi
+  "$PITWALL_CODEX_BIN" "$@"
+}
+
+# Whether Codex has the rollout of conversation $1 in this account's CODEX_HOME (sessions/YYYY/MM/DD, or archived).
+codex_has_rollout() {
+  home="${CODEX_HOME:-$HOME/.codex}"
+  for f in "$home"/sessions/*/*/*/rollout-*-"$1".jsonl* "$home"/archived_sessions/rollout-*-"$1".jsonl*; do
+    [ -e "$f" ] && return 0
+  done
+  return 1
+}
+
 # Whether Claude has a transcript of conversation $1 (<config dir>/projects/<any folder>/$1.jsonl); only lists folders.
 has_transcript() {
   for f in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"$1".jsonl; do
@@ -65,51 +100,100 @@ has_transcript() {
   return 1
 }
 
-launch_new() {
-  log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:launch\",\"mode\":\"new\"}"
-  # A first prompt from the `pitwall` command: given once, then renamed so a relaunch never repeats it.
+# A first prompt (from the `pitwall` command, or the handoff of a switch of agent): taken once, renamed so a relaunch
+# never repeats it. Then the launch ($1: new or resume), which says whether a prompt is coming (Codex, which reports
+# nothing at its prompt, isn't idle then), and that the prompt is pending (the app keeps the session working through
+# SessionStart, until its UserPromptSubmit).
+take_prompt() {
   first_prompt=
   if [ -e "$dir/initial-prompt.txt" ]; then
     first_prompt=$(cat "$dir/initial-prompt.txt")
     mv "$dir/initial-prompt.txt" "$dir/initial-prompt.sent"
-    # The app keeps the session working through SessionStart, until this prompt's UserPromptSubmit.
-    [ -n "$first_prompt" ] && log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:prompt-pending\"}"
   fi
+  prompt_field=
+  [ -n "$first_prompt" ] && prompt_field=',"prompt":true'
+  log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:launch\",\"mode\":\"$1\"$agent_field$prompt_field}"
+  [ -n "$first_prompt" ] && log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:prompt-pending\"}"
   prompt_from=$(event_lines)
-  start_claude --session-id "$id" --settings "$dir/hooks.json" --name "$PITWALL_TITLE"
-  rc=$?
-  # No SessionStart: Claude never began the conversation (No, exit at the folder-trust prompt), so the prompt never
-  # reached it. Keep it for the next launch.
+}
+
+# No SessionStart since the prompt was taken: the agent never began (No, exit at the folder-trust prompt; a resume that
+# failed), so the prompt never reached it. Kept for the next launch.
+keep_prompt() {
   if [ -n "$first_prompt" ] && [ -e "$dir/initial-prompt.sent" ] &&
     ! tail -n +"$((prompt_from + 1))" "$PITWALL_EVENTS_FILE" 2>/dev/null | grep -q '"e":"SessionStart"'; then
     mv "$dir/initial-prompt.sent" "$dir/initial-prompt.txt"
   fi
   first_prompt=
+}
+
+launch_new() {
+  take_prompt new
+  if [ "$PITWALL_AGENT" = codex ]; then
+    start_codex new
+  else
+    start_claude --session-id "$id" --settings "$dir/hooks.json" --name "$PITWALL_TITLE"
+  fi
+  rc=$?
+  keep_prompt
   return "$rc"
 }
 
-# One launch or resume; exits with claude's code. A subshell, so nothing from a previous env.sh lingers.
+# Codex: resume its conversation when Codex has it, else start a new one. Its id is only known once Codex reports its
+# first SessionStart (the app then writes it to claude-id), and Codex reports a resume only at the next prompt, so
+# whether a resume can work is decided before it starts: by the conversation's rollout. A failed resume never starts
+# over a conversation that exists (Codex's error stands; Enter resumes again).
+run_codex() {
+  : > "$dir/started"
+  if [ -n "$id" ] && codex_has_rollout "$id"; then
+    take_prompt resume
+    start_codex resume
+    rc=$?
+    keep_prompt
+    return "$rc"
+  fi
+  if [ -n "$id" ] && [ -e "$dir/moved-from" ]; then
+    # Just moved to another account that can't see this conversation: a new one there would lose it. The app puts
+    # the session back; the marker is its to remove.
+    log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:move-failed\",\"code\":1}"
+    log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:exited\",\"code\":1}"
+    exit 1
+  fi
+  [ -n "$id" ] && echo "Couldn't resume the previous conversation — starting a new one."
+  launch_new
+}
+
+# One launch or resume; exits with the agent's code. A subshell, so nothing from a previous env.sh lingers.
 run_claude() (
   load_identity
+  agent_field=
+  [ "$PITWALL_AGENT" = codex ] && agent_field=',"agent":"codex"'
 
   if [ -n "$PITWALL_SETUP_COMMAND" ] && [ ! -e "$dir/setup-done" ]; then
     echo "▸ Running setup: $PITWALL_SETUP_COMMAND"
     sh -c "$PITWALL_SETUP_COMMAND"
     rc=$?
-    [ "$rc" -ne 0 ] && echo "▸ Setup command failed (exit $rc). Starting Claude anyway."
+    [ "$rc" -ne 0 ] && echo "▸ Setup command failed (exit $rc). Starting $(agent_name) anyway."
     : > "$dir/setup-done"
   fi
 
   id=$(cat "$dir/claude-id")
+  if [ "$PITWALL_AGENT" = codex ]; then
+    run_codex
+    rc=$?
+    log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:exited\",\"code\":$rc}"
+    exit "$rc"
+  fi
   if [ ! -e "$dir/started" ]; then
     : > "$dir/started"
     launch_new
     rc=$?
   else
     before=$(event_lines)
-    log_event "{\"c\":\"$PITWALL_SESSION_ID\",\"t\":$(now),\"e\":\"pitwall:launch\",\"mode\":\"resume\"}"
+    take_prompt resume
     start_claude --resume "$id" --settings "$dir/hooks.json"
     rc=$?
+    keep_prompt
     # Failed before SessionStart: the conversation never started, so start a new one with this id. Never over a
     # conversation continued from outside Pitwall whose transcript exists: Claude's error stands, Enter resumes again.
     if [ "$rc" -ne 0 ] && ! tail -n +"$((before + 1))" "$PITWALL_EVENTS_FILE" 2>/dev/null | grep -q '"e":"SessionStart"' &&
@@ -135,6 +219,6 @@ run_claude() (
 while :; do
   run_claude
   rc=$?
-  echo "Claude exited (code $rc). Press Enter to resume."
+  echo "$(agent_name) exited (code $rc). Press Enter to resume."
   read -r _ || exit 0
 done

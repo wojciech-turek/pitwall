@@ -67,7 +67,7 @@ export default function ProjectDialog({ projectId }: { projectId?: string }): Re
       <Dialog key="restart-note" title="Edit project" testId="project-dialog" onClose={close}>
         <div className="form">
           <p className="muted-text help" role="status" data-testid="identity-restart-note">
-            Running agents keep their current identity until they restart. To apply it now, exit Claude in the session and press Enter.
+            Running agents keep their current identity until they restart. To apply it now, exit the agent (Claude or Codex) in the session and press Enter.
           </p>
           <div className="dialog-actions">
             <button type="button" className="btn primary" data-autofocus onClick={close}>Done</button>

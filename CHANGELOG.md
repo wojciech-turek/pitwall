@@ -2,6 +2,25 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [Unreleased]
+
+### Added
+
+- **Codex as a second agent, on macOS and Windows.** New session lets you choose **Claude Code** or **Codex** (OpenAI's Codex CLI), when `codex` is installed. Claude is chosen each time the dialog opens.
+  - A Codex session gets everything a Claude session does: its own worktree and identity; live status (Working, Needs you, Unread); notifications; the last reply on hover; subagent rows; resuming after Pitwall restarts or from the archive; Bypass permissions; and `pitwall new`.
+  - Its terminal tab and header say **Codex**.
+  - Helpers started with `pitwall new` run the same agent as the session that started them, unless `--agent claude` or `--agent codex` says otherwise.
+  - On Windows, Codex runs Pitwall's PowerShell hook through cmd.exe. It's checked before each start, as Claude's is; if an execution policy blocks it, Codex starts without it and a banner says so.
+- **Continue in Codex, and back to Claude.** A Claude session stopped at its usage limit offers **Continue in Codex** beside **Continue at …**. Any session can switch at any time from its ⋯ menu or the command palette (**Continue in Codex**, **Continue in Claude**).
+  - The other agent takes over in the same worktree and branch, on its active account.
+  - It first reads a handoff that Pitwall makes from the other agent's record: the requests, the replies, the commands run and the files changed, the last request, and the to-do list.
+  - Switching back resumes that agent's own conversation, and its handoff covers only what the other agent did in between.
+  - A session that's working switches when its turn ends, and a banner offers Cancel until then.
+- **A usage tab per agent.** The usage panel has **Claude** and **Codex** tabs. Codex's shows each account's 5-hour and weekly usage and its plan, as Codex reports them. Pitwall asks Codex for them when it starts and when you open the tab. After that it asks every 5 minutes while Codex sessions are open or the tab is in view, and shortly after a Codex session replies.
+- **Several Codex accounts.** In the Codex tab:
+  - **Add account…** signs in to another ChatGPT subscription in its own folder (`CODEX_HOME`), which shares your Codex settings and conversations with the default one.
+  - **Switch** makes it the account new Codex sessions start on, and offers to move the running ones. A session's ⋯ moves just that one, and it continues the same conversation there.
+
 ## [0.6.1] - 2026-12-08
 
 ### Fixed
