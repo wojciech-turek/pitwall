@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeFileAtomic } from '../atomic'
@@ -23,6 +24,8 @@ export const HANDOFF_DIR = 'handoff'
 export const HANDOFF_FILE = 'handoff.md'
 
 const NOT_FOUND = 'Session not found.'
+/** What a switch changes on the session (put back as it was if the agent can't be restarted). */
+const SWITCHED = ['agent', 'agentIds', 'pastClaudeIds', 'claudeSessionId', 'account', 'switchedAt', 'moveTo'] as const
 
 interface Deps {
   store: Pick<Store, 'state' | 'update'>
@@ -180,10 +183,12 @@ export class AgentSwitcher {
       }))
     }
 
-    const before = structuredClone(s)
     const leaving = s.claudeSessionId
     const next = resumable ? earlier! : to === 'codex' ? '' : randomUUID()
+    // What the switch changes, as it was (read in the same update, so nothing in between is undone on a failure).
+    let prev: Partial<Session> | null = null
     await this.patch(s.id, (x) => {
+      prev = Object.fromEntries(SWITCHED.map((k) => [k, x[k]])) as Partial<Session>
       x.agentIds = { ...x.agentIds, ...(leaving ? { [from]: leaving } : {}) }
       delete x.agentIds[to]
       if (Object.keys(x.agentIds).length === 0) delete x.agentIds
@@ -202,10 +207,12 @@ export class AgentSwitcher {
       delete x.switchTo
       delete x.moveTo
     })
+    const started = join(dir, 'started')
+    const hadStarted = existsSync(started)
     try {
       // Claude starts a new conversation (--session-id) without `started`, resumes one with it. Codex decides by its rollout.
-      if (to === 'claude' && !resumable) await rm(join(dir, 'started'), { force: true })
-      if (to === 'claude' && resumable) await writeFile(join(dir, 'started'), '')
+      if (to === 'claude' && !resumable) await rm(started, { force: true })
+      if (to === 'claude' && resumable) await writeFile(started, '')
       if (prompt) await writeFileAtomic(join(dir, 'initial-prompt.txt'), prompt)
       else await rm(join(dir, 'initial-prompt.txt'), { force: true })
       await rm(join(dir, 'initial-prompt.sent'), { force: true })
@@ -214,10 +221,20 @@ export class AgentSwitcher {
       await rm(join(dir, STATUSLINE_FILE), { force: true })
       await this.deps.manager.restartClaude(s.id)
     } catch (e) {
-      await this.deps.store.update((d) => {
-        const i = d.sessions.findIndex((x) => x.id === s.id)
-        if (i >= 0) d.sessions[i] = { ...before, switchTo: undefined }
+      // Back as it was: what the switch changed, and no handoff waiting for the agent it keeps. (Its other files are
+      // written again, for that agent, at its next start.)
+      const was = prev as Partial<Session> | null
+      await this.patch(s.id, (x) => {
+        delete x.switchTo
+        if (!was) return
+        const put = <K extends keyof Session>(k: K): void => {
+          if (was[k] === undefined) delete x[k]
+          else x[k] = was[k] as Session[K]
+        }
+        for (const k of SWITCHED) put(k)
       })
+      await rm(join(dir, 'initial-prompt.txt'), { force: true }).catch(() => undefined)
+      await (hadStarted ? writeFile(started, '') : rm(started, { force: true })).catch(() => undefined)
       throw e
     }
     this.deps.onRestarted?.(s.id)

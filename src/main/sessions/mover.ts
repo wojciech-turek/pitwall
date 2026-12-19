@@ -237,6 +237,8 @@ export class AccountMover {
     if (current === null || current === s.moveTo || !this.accountExists(agentOf(s), s.moveTo)) return this.setMoveTo(id, undefined)
     // Still not seen to start where it was last moved to: the next move waits, so "where it came from" stays true.
     if (s.movedFrom !== undefined) return
+    // A switch of agent is waiting too: it goes first (and drops this move, which was for the agent it leaves).
+    if (s.switchTo !== undefined) return
     const view = this.views().get(id)
     if (!ready(view)) return
     await this.move(s, current, s.moveTo, !!view?.limitHit)

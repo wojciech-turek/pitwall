@@ -338,7 +338,9 @@ export class Launcher {
   private async runCodex(env: Record<string, string>): Promise<number> {
     writeFileSync(this.file('started'), '')
     const id = readFileSync(this.file('claude-id'), 'utf8').trim()
-    const home = envValue(env, 'CODEX_HOME', this.o.platform) || join(envValue(env, 'HOME', this.o.platform) || homedir(), '.codex')
+    // (Codex's own default, as Claude's: the user's profile folder on Windows, whatever HOME says.)
+    const profile = envValue(env, this.o.platform === 'win32' ? 'USERPROFILE' : 'HOME', this.o.platform) || homedir()
+    const home = envValue(env, 'CODEX_HOME', this.o.platform) || join(profile, '.codex')
     const hooks = await this.codexHooksRun(env)
     if (this.stopping) return 129
     if (id && codexHasRollout(home, id)) {

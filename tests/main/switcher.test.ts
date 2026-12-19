@@ -217,16 +217,23 @@ describe('Continue in Codex', () => {
     expect(get('s1').agent).toBe('codex')
   })
 
-  test('the restart failing puts the session back as it was', async () => {
+  test('the restart failing puts the session back as it was, with no handoff left for the agent it keeps', async () => {
     claudeTranscript(CLAUDE_ID, [[1, 'user', 'hi']])
-    await add(mkSession('s1'))
+    await add(mkSession('s1', { account: 'acct_b', lastMessage: 'old' }))
+    writeFileSync(file('s1', 'started'), '')
     restartFails = true
     await expect(switcher.request('s1', 'codex')).rejects.toThrow('no tmux')
     const s = get('s1')
     expect(s.agent).toBeUndefined()
     expect(s.claudeSessionId).toBe(CLAUDE_ID)
+    expect(s.account).toBe('acct_b')
     expect(s.agentIds).toBeUndefined()
+    expect(s.pastClaudeIds).toBeUndefined()
+    expect(s.switchedAt).toBeUndefined()
     expect(s.switchTo).toBeUndefined()
+    expect(s.lastMessage).toBe('old')
+    expect(existsSync(file('s1', 'initial-prompt.txt'))).toBe(false)
+    expect(existsSync(file('s1', 'started'))).toBe(true)
   })
 
   test('asking for the agent it runs: nothing happens (and a waiting switch is dropped)', async () => {

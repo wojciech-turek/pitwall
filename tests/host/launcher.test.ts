@@ -1061,6 +1061,21 @@ describe('the host launcher running Codex (Windows, and macOS without tmux)', ()
       expect(eventList().some((e) => e.e === 'pitwall:warning')).toBe(false)
     })
 
+    test("Codex's conversations are looked for in the user's profile folder (as Codex keeps them), whatever HOME says", async () => {
+      const profile = join(dir, 'profile')
+      mkdirSync(join(profile, '.codex', 'sessions', '2026', '12', '18'), { recursive: true })
+      writeFileSync(join(profile, '.codex', 'sessions', '2026', '12', '18', `rollout-2026-12-18T00-52-11-${CID}.jsonl`), '')
+      const { CODEX_HOME: _h, ...vars } = winVars()
+      writeEnv({ ...vars, PITWALL_CODEX_HOOK: '' })
+      writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
+      launcher({ platform: 'win32', env: { ...env, HOME: join(dir, 'elsewhere'), USERPROFILE: profile }, isFile }).start()
+      await until(() => spawned.length === 1, 'codex')
+      // (Through cmd.exe: the first argument after codex.cmd, escaped.)
+      expect(String(lastPty().args)).toMatch(/codex\.cmd \S*resume\S* /)
+      expect(String(lastPty().args)).toContain(CID)
+      expect(screen).not.toContain(MESSAGES.resumeFailed())
+    })
+
     test("it doesn't (an execution policy): Codex starts without Pitwall's hooks, and says so", async () => {
       const script = join(dir, 'pitwall-hook.ps1')
       writeFileSync(script, '')

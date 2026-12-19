@@ -181,6 +181,19 @@ describe('settingsFrom (what the renderer may save)', () => {
     expect(settingsFrom({}, { monoFont: 'x', monoFontSize: 13 } as never).agentCli).toBe(true)
   })
 
+  test('accounts are never saved from the dialog: both agents\' are kept as they are (an active one only if it exists)', () => {
+    const accounts = {
+      ...current,
+      claudeAccounts: [{ id: 'acct_a', dir: '/a', addedAt: 1 }], activeAccount: 'acct_a',
+      codexAccounts: [{ id: 'cdx_b', dir: '/b', addedAt: 2 }], activeCodexAccount: 'cdx_b'
+    }
+    const out = settingsFrom({ monoFont: 'x', monoFontSize: 13, codexAccounts: [], activeCodexAccount: 'cdx_evil' }, accounts)
+    expect(out).toMatchObject({
+      claudeAccounts: accounts.claudeAccounts, activeAccount: 'acct_a', codexAccounts: accounts.codexAccounts, activeCodexAccount: 'cdx_b'
+    })
+    expect(settingsFrom({}, { ...accounts, activeCodexAccount: 'cdx_gone' }).activeCodexAccount).toBeUndefined()
+  })
+
   test('invalid fonts fall back to the defaults', () => {
     expect(settingsFrom(null, current)).toEqual({ ...DEFAULT_SETTINGS, checkForUpdates: false, agentCli: true })
     expect(settingsFrom({ monoFont: '   ', monoFontSize: 'big' }, current))

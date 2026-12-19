@@ -106,6 +106,18 @@ function make(): AccountMover {
 }
 
 describe('moving a session to another account', () => {
+  test('a switch of agent waiting too goes first: the move waits for it (and the switch drops it)', async () => {
+    await add(mkSession('s1', { switchTo: 'codex' }))
+    status.set('s1', 'working')
+    await mover.request('s1', 'a1')
+    await settle()
+    setStatus('s1', 'read')
+    await settle()
+    expect(restarts).toEqual([])
+    expect(get('s1').moveTo).toBe('a1')
+    expect(get('s1').account).toBeUndefined()
+  })
+
   test('an idle session moves at once: its account is set, the marker written, Claude restarted once', async () => {
     await add(mkSession('s1'))
     await mover.request('s1', 'a1')
