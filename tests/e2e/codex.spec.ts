@@ -102,7 +102,9 @@ test('a Claude session at its limit continues in Codex, with a handoff of the co
   // Codex starts in the same worktree, told to read the handoff first.
   const handoff = join(e.dataDir, 'sessions', s.id, 'handoff', 'handoff.md')
   await waitFor(async () => (await codexLog()).some((l) => l.includes(`Read the handoff first: ${handoff}`)), 20_000, 'Codex given the handoff')
-  await waitFor(async () => (await paneText(e, s.id)).includes("echo: You're taking over this session's work from Claude Code"), 15_000, 'Codex took it')
+  // (Its reply as Pitwall recorded it: a terminal on a narrow CI screen wraps long lines.)
+  const reply = async (): Promise<string> => (await state()).sessions.find((x) => x.id === s.id)?.lastMessage ?? ''
+  await waitFor(async () => (await reply()).startsWith("echo: You're taking over this session's work from Claude Code"), 20_000, 'Codex took it')
   const md = await readFile(handoff, 'utf8')
   expect(md).toContain('# Handoff from Claude Code to Codex')
   expect(md).toContain('Add a --dry-run flag to deploy')
@@ -118,7 +120,7 @@ test('a Claude session at its limit continues in Codex, with a handoff of the co
 
   // Back to Claude, from the session's menu: Claude resumes its own conversation with what Codex did.
   await sendKeys(e, s.id, 'finish the list', 'Enter')
-  await waitFor(async () => (await paneText(e, s.id)).includes('echo: finish the list'), 15_000, 'Codex worked')
+  await waitFor(async () => (await reply()) === 'echo: finish the list', 20_000, 'Codex worked')
   await row.hover()
   await row.getByTestId('session-menu').click()
   await expect(page.getByTestId('session-continue-in')).toHaveText('Continue in Claude')

@@ -50,7 +50,8 @@ describe('reading Codex answers', () => {
 describe('queryCodexAccount (stub codex app-server)', () => {
   let home: string
   beforeEach(async () => { home = await mkdtemp(join(tmpdir(), 'pitwall-codex-q-')) })
-  afterEach(async () => { await rm(home, { recursive: true, force: true }) })
+  // (Windows: the stub, which ran in this folder, may still be ending; its folder can't go until it has.)
+  afterEach(async () => { await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }) })
 
   const env = (): Record<string, string> => WINDOWS
     ? { ...(process.env as Record<string, string>), HOME: home }

@@ -7,7 +7,7 @@ import { cliSocketPath, cliToken } from '../../src/main/cli/auth'
 import { exec } from '../../src/main/exec'
 import { GitClient } from '../../src/main/git'
 import { forwardSlashes } from '../../src/main/hooks/settings'
-import { sessionDir } from '../../src/main/paths'
+import { eventsFile, sessionDir } from '../../src/main/paths'
 import { KeyedMutex } from '../../src/main/sessions/mutex'
 import { AGENT_NOTE, prepareNewSession, startSession, writeSessionFiles, type StarterDeps } from '../../src/main/sessions/starter'
 import { PortAllocator } from '../../src/main/ports'
@@ -608,7 +608,7 @@ describe('Codex sessions on Windows', () => {
     expect(env.PITWALL_AGENT).toBe('codex')
     expect(env.PITWALL_CODEX_HOOK).toBe(
       '"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass ' +
-      `-File "${join(t.paths.binDir, 'pitwall-hook.ps1')}" "${join(dir, 'events.jsonl')}" ${s.id} codex`)
+      `-File "${join(t.paths.binDir, 'pitwall-hook.ps1')}" "${eventsFile(t.paths, s.id)}" ${s.id} codex`)
     const hooks = await read(s, 'codex-hooks.toml')
     expect(hooks).toContain('SessionStart=[{hooks=[{type="command",command="%PITWALL_CODEX_HOOK%",timeout=10}]}]')
     expect(hooks.length).toBeLessThan(3000) // with cmd.exe's escaping, far below its 8191 characters
