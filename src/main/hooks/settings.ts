@@ -8,8 +8,9 @@ export const HOOK_EVENTS = [
   'SubagentStart', 'SubagentStop'
 ] as const
 
-export function hookCommandFor(hookBin: string, eventsFile: string, sessionId: string): string {
-  return [hookBin, eventsFile, sessionId].map(shellQuote).join(' ')
+/** The hook as a sh command line. Codex's says so ("codex" last): its events are marked as Codex's. */
+export function hookCommandFor(hookBin: string, eventsFile: string, sessionId: string, agent: 'claude' | 'codex' = 'claude'): string {
+  return [hookBin, eventsFile, sessionId, ...(agent === 'codex' ? ['codex'] : [])].map(shellQuote).join(' ')
 }
 
 export function statusLineCommandFor(statusLineBin: string, sessionDir: string): string {
@@ -27,6 +28,25 @@ const POWERSHELL_FILE = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'B
  */
 export function windowsHookCommand(powershell: string, script: string, eventsFile: string, sessionId: string): ExecCommand {
   return { command: forwardSlashes(powershell), args: [...POWERSHELL_FILE, forwardSlashes(script), forwardSlashes(eventsFile), sessionId] }
+}
+
+/**
+ * Windows, Codex: the hook command Codex is given. Codex runs a hook's command line with cmd.exe (`%ComSpec% /C
+ * "<line>"`), which expands this variable to the line in the session's environment (codexHookLine). Short, so the
+ * hooks Codex is given on its command line stay well under cmd.exe's 8191 characters when codex is an npm .cmd.
+ */
+export const CODEX_WINDOWS_HOOK = '%PITWALL_CODEX_HOOK%'
+
+/**
+ * Windows, Codex: the hook as a cmd.exe command line (the value of PITWALL_CODEX_HOOK): PowerShell by its full path,
+ * every path in double quotes (Windows paths can't contain one), and "codex" last. Null if a path has a `%`, which
+ * cmd.exe would read as a variable: Codex then runs without Pitwall's hooks.
+ */
+export function codexWindowsHookLine(powershell: string, script: string, eventsFile: string, sessionId: string): string | null {
+  const paths = [powershell, script, eventsFile]
+  if (paths.some((p) => /[%"\r\n]/.test(p)) || !/^[A-Za-z0-9_-]+$/.test(sessionId)) return null
+  const q = (p: string): string => `"${p}"`
+  return [q(powershell), ...POWERSHELL_FILE, q(script), q(eventsFile), sessionId, 'codex'].join(' ')
 }
 
 /**

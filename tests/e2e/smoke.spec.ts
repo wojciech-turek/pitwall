@@ -286,7 +286,7 @@ test.describe('dev build window', () => {
     await page.getByTestId('git-email-input').fill('jane@new.test')
     await page.getByTestId('save-project').click()
     await expect(page.getByTestId('identity-restart-note')).toHaveText(
-      'Running agents keep their current identity until they restart. To apply it now, exit Claude in the session and press Enter.'
+      'Running agents keep their current identity until they restart. To apply it now, exit the agent (Claude or Codex) in the session and press Enter.'
     )
     await shot(page, '18-identity-restart-note')
     await page.getByRole('button', { name: 'Done' }).click()
@@ -396,7 +396,7 @@ test.describe('dev build changes', () => {
     await page.getByTestId('subproject-row').hover()
     await page.getByTestId('subproject-menu').click()
     await page.getByTestId('subproject-setup').click()
-    await expect(page.getByTestId('subproject-settings-dialog')).toContainText('Runs once in each new worktree before Claude starts.')
+    await expect(page.getByTestId('subproject-settings-dialog')).toContainText('Runs once in each new worktree before the agent starts.')
     await page.getByTestId('setup-command').fill('echo $PITWALL_ROOT_PATH')
     await shot(page, '14-setup-command')
     await page.getByTestId('setup-command-save').click()

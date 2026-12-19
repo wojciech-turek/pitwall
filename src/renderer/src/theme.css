@@ -185,6 +185,8 @@ input:focus, select:focus { border-color: var(--accent); }
 .header-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .header-sep, .header-base { color: var(--text-faint); font-weight: 400; }
 .header-bypass { flex: none; padding: 0 6px; border: 1px solid var(--st-needs); border-radius: var(--radius); color: var(--st-needs); font-size: 11px; line-height: 16px; }
+.header-agent { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); font-size: 11px; line-height: 16px; }
+.agent-mark { flex: none; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-faint); font-size: 9.5px; line-height: 13px; letter-spacing: .02em; }
 .header-status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text-muted); flex: none; }
 .banner { margin: 0 14px 8px; padding: 7px 10px; border-radius: 6px; font-size: 12px; line-height: 1.45; }
 .banner.warn { background: rgba(240,163,75,.1); border: 1px solid rgba(240,163,75,.28); color: #e3c9a3; }
@@ -291,6 +293,8 @@ body.pane-resizing-column, body.pane-resizing-column * { cursor: row-resize !imp
 .account-login-term { height: 320px; display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .dialog-note { margin: 0 0 12px; color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .usage-empty { grid-column: 1 / -1; color: var(--text-faint); }
+.usage-tabs { grid-column: 1 / -1; justify-self: start; margin-bottom: 2px; }
+.usage-tabs button { height: 20px; padding: 0 9px; font-size: 10.5px; }
 .usage-account { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: 6px; }
 .usage-account + .usage-account { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
 .usage-account.other .usage-row, .usage-account.other .usage-empty { opacity: .6; }

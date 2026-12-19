@@ -78,7 +78,7 @@ export default function SettingsDialog(): React.JSX.Element | null {
                 onChange={(e) => setAgentCli(e.target.checked)} />
               Let agents start sessions with the pitwall command
             </label>
-            <p className="settings-note">Agents are told they can run <code>pitwall new</code> to hand work to a parallel session, which appears in the sidebar. Applies the next time a session's Claude starts.</p>
+            <p className="settings-note">Agents are told they can run <code>pitwall new</code> to hand work to a parallel session, which appears in the sidebar. Applies the next time a session's agent starts.</p>
           </div>
         )}
         {info && (

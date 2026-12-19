@@ -66,14 +66,14 @@ function ensureSubscribed(): void {
     if (!e) return
     e.opened = false
     e.reopenOnKey = true
-    // Claude: a key relaunches the tmux session, which resumes the same conversation.
+    // The agent (Claude or Codex): a key relaunches the tmux session, which resumes the same conversation.
     const text = id.startsWith('login-')
       ? 'Sign-in ended — press any key to start it again'
       : kind === 'shell'
       ? 'Shell exited — press any key to start a new one'
       : kind === 'server'
         ? 'Dev server stopped — press any key to start it again'
-        : 'Claude session ended — press any key to reattach.'
+        : 'Agent session ended — press any key to reattach.'
     e.term.write(`\r\n\x1b[90m[${text}]\x1b[0m`)
   })
 }

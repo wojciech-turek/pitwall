@@ -1,6 +1,7 @@
 // The command palette's data: fuzzy ranking, result groups and the actions it offers. Pure (no DOM, no store).
 import { nextAttention, sidebarOrder } from '@shared/runtime'
-import type { AppSnapshot, FileEntry, HistoryHit, SessionView } from '@shared/types'
+import type { AgentKind, AppSnapshot, FileEntry, HistoryHit, SessionView } from '@shared/types'
+import { continueInLabel, switchTarget } from './accounts'
 import { shortcut } from '../platform'
 
 /** ⌘K searches everything; ⌘P only the active session's files. */
@@ -8,7 +9,7 @@ export type PaletteMode = 'commands' | 'files'
 export type ItemKind = 'session' | 'action' | 'file' | 'history'
 
 export type ActionId =
-  | 'new-session' | 'archive' | 'mark-unread' | 'mute' | 'unmute' | 'close-pane' | 'open-in-cursor'
+  | 'new-session' | 'archive' | 'mark-unread' | 'mute' | 'unmute' | 'close-pane' | 'open-in-cursor' | 'continue-in'
   | 'show-files' | 'show-changes' | 'archived' | 'next-attention' | 'settings' | 'check-updates'
 
 export interface PaletteAction {
@@ -19,6 +20,8 @@ export interface PaletteAction {
   /** Offered before anything is typed. */
   common?: boolean
   sessionId?: string; subProjectId?: string; projectId?: string
+  /** continue-in: the agent to continue in. */
+  agent?: AgentKind
 }
 
 export interface ActionContext {
@@ -30,6 +33,8 @@ export interface ActionContext {
   canCheckUpdates: boolean
   /** Default: this app's (shortcut labels say ⌘ on macOS, Ctrl+ on Windows). */
   platform?: string
+  /** Codex is installed (a session can continue in it). */
+  codex?: boolean
 }
 
 interface ItemBase { key: string; label: string; detail?: string; labelHits: number[]; detailHits?: number[] }
@@ -356,6 +361,13 @@ export function paletteActions(ctx: ActionContext): PaletteAction[] {
         : { key: 'mute', id: 'mute', label: `Mute notifications from ${project.name}`, projectId: project.id, keywords: 'project silence quiet' })
     }
     out.push({ key: 'open-in-cursor', id: 'open-in-cursor', label: 'Open in Cursor', detail: s.title, sessionId: s.id, keywords: 'editor ide' })
+    const to = switchTarget(s, ctx.codex === true)
+    if (to) {
+      out.push({
+        key: 'continue-in', id: 'continue-in', label: continueInLabel(to), detail: s.title, sessionId: s.id, agent: to,
+        keywords: 'switch agent codex claude handoff limit'
+      })
+    }
     const changes = ctx.rightTab === 'changes' && sp?.kind === 'repo'
     if (changes) out.push({ key: 'show-files', id: 'show-files', label: 'Show Files', keywords: 'tree browse panel' })
     if (!changes && sp?.kind === 'repo') out.push({ key: 'show-changes', id: 'show-changes', label: 'Show Changes', keywords: 'diff git panel' })

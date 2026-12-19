@@ -1,6 +1,7 @@
 #!/bin/sh
-# Pitwall hook: reads a Claude Code hook payload on stdin, appends one compact JSON line to $1.
-# Usage: pitwall-hook <eventsFile> <pitwallSessionId>. Always exits 0; never writes to stdout.
+# Pitwall hook: reads a Claude Code (or Codex) hook payload on stdin, appends one compact JSON line to $1.
+# Usage: pitwall-hook <eventsFile> <pitwallSessionId> [codex]. With "codex", the line says it is Codex's
+# ("agent":"codex"). Always exits 0; never writes to stdout.
 exec >/dev/null 2>&1
 
 JQ=/usr/bin/jq
@@ -10,12 +11,13 @@ JQ=/usr/bin/jq
 input=$(cat)
 mkdir -p "$(dirname "$1")" || exit 0
 
-line=$(printf '%s' "$input" | "$JQ" -c --arg c "$2" '{c:$c, t:(now*1000|floor), e:.hook_event_name, sid:.session_id, tool:.tool_name,
+line=$(printf '%s' "$input" | "$JQ" -c --arg c "$2" --arg agent "$3" '{c:$c, t:(now*1000|floor), e:.hook_event_name, sid:.session_id, tool:.tool_name,
   nt:.notification_type, src:.source, reason:.reason,
   msg:((.last_assistant_message // .message // null) | if type=="string" then .[0:300] else null end),
   err:((.error // null) | if .==null then null elif type=="string" then .[0:300] else (tojson|.[0:300]) end),
   aid:.agent_id, at:.agent_type,
-  desc:(if .tool_name=="Agent" then (((.tool_input | objects | .description) // null) | if type=="string" then .[0:120] else null end) else null end)}') || exit 0
+  desc:(if .tool_name=="Agent" then (((.tool_input | objects | .description) // null) | if type=="string" then .[0:120] else null end) else null end)}
+  + (if $agent == "codex" then {agent:"codex"} else {} end)') || exit 0
 [ -n "$line" ] || exit 0
 
 # A Stop's whole reply (the line keeps 300 characters), for `pitwall wait`, up to 64 KB. Written before the line, so it

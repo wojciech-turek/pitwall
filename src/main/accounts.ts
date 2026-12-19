@@ -2,7 +2,8 @@ import { realpathSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { expandHome } from './identity'
-import type { AppSettings, ClaudeAccount, Project, Session } from '@shared/types'
+import { rawDefaultCodexHome } from './codex'
+import { agentOf, type AgentKind, type AppSettings, type ClaudeAccount, type CodexAccount, type Project, type Session } from '@shared/types'
 
 export const DEFAULT_ACCOUNT_ID = 'default'
 
@@ -20,44 +21,74 @@ export function normalizeDir(dir: string, home: string): string {
   return out !== root && out.endsWith(sep) ? out.slice(0, -1) : out
 }
 
-/** The default account's folder: the app's own CLAUDE_CONFIG_DIR, else ~/.claude. */
+/** The default Claude account's folder: the app's own CLAUDE_CONFIG_DIR, else ~/.claude. */
 export function defaultAccountDir(ctx: AccountCtx): string {
   return normalizeDir(ctx.env.CLAUDE_CONFIG_DIR || join(ctx.home, '.claude'), ctx.home)
 }
 
-/** The project's own CLAUDE_CONFIG_DIR (the last non-empty one wins), if it sets one. */
-function pinnedDir(project: Project): string | undefined {
-  return project.extraEnv.filter((e) => e.key === 'CLAUDE_CONFIG_DIR').at(-1)?.value || undefined
+/** The default Codex account's folder: the app's own CODEX_HOME, else ~/.codex. */
+export function defaultCodexHome(ctx: AccountCtx): string {
+  return normalizeDir(rawDefaultCodexHome(ctx.env, ctx.home), ctx.home)
 }
 
-/** A project that sets CLAUDE_CONFIG_DIR itself decides its sessions' account: they are never moved. */
-export function isPinned(project: Project): boolean {
-  return pinnedDir(project) !== undefined
+/** The default account's folder for an agent. */
+export function agentDefaultDir(agent: AgentKind, ctx: AccountCtx): string {
+  return agent === 'codex' ? defaultCodexHome(ctx) : defaultAccountDir(ctx)
 }
 
-const added = (id: string | undefined, ctx: AccountCtx): ClaudeAccount | undefined =>
-  id === undefined ? undefined : (ctx.settings.claudeAccounts ?? []).find((a) => a.id === id)
+/** The variable a project sets to pick its sessions' account folder itself, per agent. */
+export const ACCOUNT_DIR_VAR: Record<AgentKind, string> = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' }
+
+/** The project's own CLAUDE_CONFIG_DIR or CODEX_HOME (the last non-empty one wins), if it sets one. */
+function pinnedDir(project: Project, agent: AgentKind): string | undefined {
+  return project.extraEnv.filter((e) => e.key === ACCOUNT_DIR_VAR[agent]).at(-1)?.value || undefined
+}
+
+/** A project that sets the agent's folder variable itself decides its sessions' account: they are never moved. */
+export function isPinned(project: Project, agent: AgentKind = 'claude'): boolean {
+  return pinnedDir(project, agent) !== undefined
+}
+
+/** The accounts added in Pitwall for an agent. */
+export function addedAccounts(agent: AgentKind, settings: AppSettings): Array<ClaudeAccount | CodexAccount> {
+  return (agent === 'codex' ? settings.codexAccounts : settings.claudeAccounts) ?? []
+}
+
+/** The id of the account new sessions of an agent start on (undefined: the default one). */
+export function activeAccountOf(agent: AgentKind, settings: AppSettings): string | undefined {
+  return agent === 'codex' ? settings.activeCodexAccount : settings.activeAccount
+}
+
+const added = (agent: AgentKind, id: string | undefined, ctx: AccountCtx): ClaudeAccount | CodexAccount | undefined =>
+  id === undefined ? undefined : addedAccounts(agent, ctx.settings).find((a) => a.id === id)
+
+type SessionAccountFields = Pick<Session, 'account'> & Partial<Pick<Session, 'agent'>>
 
 /** The session names an account that is no longer there (it then runs on the default one). */
-export function accountMissing(session: Pick<Session, 'account'>, ctx: AccountCtx): boolean {
-  return session.account !== undefined && session.account !== DEFAULT_ACCOUNT_ID && !added(session.account, ctx)
+export function accountMissing(session: SessionAccountFields, ctx: AccountCtx): boolean {
+  return session.account !== undefined && session.account !== DEFAULT_ACCOUNT_ID && !added(agentOf(session), session.account, ctx)
 }
 
-/** The id of the account a session runs on; null when its project is pinned. */
-export function sessionAccountId(project: Project, session: Pick<Session, 'account'>, ctx: AccountCtx): string | null {
-  if (isPinned(project)) return null
-  return added(session.account, ctx)?.id ?? DEFAULT_ACCOUNT_ID
+/** The id of the account a session runs on (one of its own agent's); null when its project is pinned. */
+export function sessionAccountId(project: Project, session: SessionAccountFields, ctx: AccountCtx): string | null {
+  const agent = agentOf(session)
+  if (isPinned(project, agent)) return null
+  return added(agent, session.account, ctx)?.id ?? DEFAULT_ACCOUNT_ID
 }
 
-/** Where a session's Claude keeps its settings and login: the project's own folder, else the session's account's. */
-export function sessionConfigDir(project: Project, session: Pick<Session, 'account'>, ctx: AccountCtx): string {
-  const pinned = pinnedDir(project)
+/**
+ * Where a session's agent keeps its settings and login: the project's own folder, else the session's account's
+ * (Claude's config folder, or Codex's CODEX_HOME).
+ */
+export function sessionConfigDir(project: Project, session: SessionAccountFields, ctx: AccountCtx): string {
+  const agent = agentOf(session)
+  const pinned = pinnedDir(project, agent)
   if (pinned) return normalizeDir(pinned, ctx.home)
-  const acct = added(session.account, ctx)
-  return acct ? normalizeDir(acct.dir, ctx.home) : defaultAccountDir(ctx)
+  const acct = added(agent, session.account, ctx)
+  return acct ? normalizeDir(acct.dir, ctx.home) : agentDefaultDir(agent, ctx)
 }
 
-/** A Claude account is identified by its config folder: the same folder, however spelled, is the same account. */
+/** An account is identified by its folder: the same folder, however spelled, is the same account. */
 export const accountKey = sessionConfigDir
 
 /** Who is signed in to an account: the email, and the organisation when the plan belongs to one. */

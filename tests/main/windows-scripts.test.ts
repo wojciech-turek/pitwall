@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, test } from 'vitest'
 import { parseEventLine } from '../../src/main/hooks/events'
-import { windowsHookCommand, windowsStatusLineCommand } from '../../src/main/hooks/settings'
+import { codexWindowsHookLine, CODEX_WINDOWS_HOOK, windowsHookCommand, windowsStatusLineCommand } from '../../src/main/hooks/settings'
 import { findGitBash, windowsPowerShell } from '../../src/main/platform'
 import { isFile } from '../../src/main/exec'
 
@@ -59,6 +59,36 @@ describe.skipIf(process.platform !== 'win32')('pitwall-hook.ps1', () => {
     expect(ls).toHaveLength(1)
     expect(ls[0]).toMatch(/^\{"c":"s_test","t":\d+,"e":"PreToolUse","sid":"abc","tool":"Bash","nt":null,"src":null,"reason":null,"msg":null,"err":null,"aid":null,"at":null,"desc":null\}$/)
     expect(Math.abs(parseEventLine(ls[0])!.t - Date.now())).toBeLessThan(60_000)
+  })
+
+  test('"codex" last: the line says the event is Codex\'s', async () => {
+    const f = join(await folder(), 'events.jsonl')
+    const h = windowsHookCommand(POWERSHELL, join(BIN, 'pitwall-hook.ps1'), f, 's_test')
+    const r = await run(h.command, [...h.args, 'codex'], '{"hook_event_name":"Stop","session_id":"abc"}')
+    expect(r).toMatchObject({ code: 0, stdout: '' })
+    expect((await lines(f))[0]).toMatch(/,"desc":null,"agent":"codex"\}$/)
+  })
+
+  test("as Codex runs it: cmd.exe /C \"%PITWALL_CODEX_HOOK%\", the line from the session's environment", async () => {
+    const f = join(await folder(), 'events.jsonl')
+    const line = codexWindowsHookLine(POWERSHELL, join(BIN, 'pitwall-hook.ps1'), f, 's_test')!
+    expect(line).not.toBeNull()
+    // Exactly what Codex 0.177's hook runner does: %ComSpec%, "/C", then the command quoted, verbatim.
+    const r = await new Promise<Result>((resolve, reject) => {
+      const child = spawn(process.env.ComSpec || 'cmd.exe', ['/C', `"${CODEX_WINDOWS_HOOK}"`], {
+        env: { ...(process.env as Record<string, string>), PITWALL_CODEX_HOOK: line }, windowsVerbatimArguments: true, windowsHide: true
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.setEncoding('utf8').on('data', (d: string) => { stdout += d })
+      child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr += d })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+      child.stdin.end('{"hook_event_name":"SessionStart","session_id":"019b-codex","source":"startup"}')
+    })
+    expect(r).toMatchObject({ code: 0, stdout: '' })
+    const ev = parseEventLine((await lines(f))[0])
+    expect(ev).toMatchObject({ c: 's_test', e: 'SessionStart', sid: '019b-codex', src: 'startup', agent: 'codex' })
   })
 
   test('message, error object and non-ASCII text, cut to 300 characters as jq counts them', async () => {

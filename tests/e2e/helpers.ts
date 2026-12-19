@@ -31,10 +31,10 @@ export const PACKAGED_EXE = process.env.PITWALL_E2E_PACKAGED_EXE || (WINDOWS
 export const MOD = WINDOWS ? 'Control' : 'Meta'
 
 /**
- * The stub claude and gh: the sh scripts; on Windows the Node ones through their .cmd shims (no sh there). With
+ * The stub claude, codex and gh: the sh scripts; on Windows the Node ones through their .cmd shims (no sh there). With
  * PITWALL_E2E_NODE_STUBS=1 macOS runs the Node ones too, to show they behave the same.
  */
-export function stubBin(name: 'claude' | 'gh'): string {
+export function stubBin(name: 'claude' | 'gh' | 'codex'): string {
   const dir = join(repoRoot, 'tests/fixtures/bin')
   if (process.platform === 'win32') return join(dir, `${name}.cmd`)
   return join(dir, process.env.PITWALL_E2E_NODE_STUBS === '1' ? `${name}.mjs` : name)
@@ -78,7 +78,11 @@ export async function makeE2eEnv(): Promise<E2eEnv> {
     PITWALL_SHOW_INACTIVE: '1',
     // Never chain the real user's status line into test sessions.
     CLAUDE_CONFIG_DIR: join(tmp, 'claude-config'),
-    STUB_CLAUDE_LOG: join(tmp, 'claude.log')
+    STUB_CLAUDE_LOG: join(tmp, 'claude.log'),
+    // Never the real Codex or its folder (its usage questions would sign in as the user).
+    PITWALL_CODEX_BIN: stubBin('codex'),
+    CODEX_HOME: join(tmp, 'codex-home'),
+    STUB_CODEX_LOG: join(tmp, 'codex.log')
   }
   return {
     tmp, dataDir, socket, repo, env,

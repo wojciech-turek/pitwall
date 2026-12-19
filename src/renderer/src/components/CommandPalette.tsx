@@ -13,7 +13,8 @@ import { checkForUpdatesNow } from '../state/updates'
 import { goToNextAttention } from '../state/menuCommands'
 import { modDown, shortcut } from '../platform'
 import { focusActivePane } from './PaneLayout'
-import { openInCursor } from './SessionHeader'
+import { continueIn, openInCursor } from './SessionHeader'
+import { codexInstalled, useAccounts } from '../state/accounts'
 import StatusIcon from './StatusIcon'
 import { ChevronIcon, FileIcon, HistoryIcon } from './Icons'
 
@@ -126,9 +127,10 @@ export default function CommandPalette({ snap, mode }: { snap: AppSnapshot; mode
     return () => { live = false; clearTimeout(timer) }
   }, [q, mode])
 
+  const codex = codexInstalled(useAccounts())
   const actions = useMemo(() => paletteActions({
-    snap, activeSessionId, paneCount, rightTab, canCheckUpdates: !!info?.updateFeed
-  }), [snap, activeSessionId, paneCount, rightTab, info])
+    snap, activeSessionId, paneCount, rightTab, canCheckUpdates: !!info?.updateFeed, codex
+  }), [snap, activeSessionId, paneCount, rightTab, info, codex])
   const mine = files && files.sessionId === activeSessionId ? files : null
   const sessionFiles = mine?.files ?? null
   // Ranking a big repo's files takes tens of ms: typing stays smooth while it catches up, and in ⌘P mode
@@ -180,6 +182,7 @@ export default function CommandPalette({ snap, mode }: { snap: AppSnapshot; mode
         if (a.projectId) window.pitwall.setProjectMuted(a.projectId, a.id === 'mute').catch(toastError)
         return
       case 'open-in-cursor': close(); if (a.sessionId) void openInCursor(a.sessionId); return
+      case 'continue-in': close(); if (a.sessionId && a.agent) void continueIn(a.sessionId, a.agent); return
       case 'show-files': close(); ui.setRightTab('files'); return
       case 'show-changes': close(); ui.setRightTab('changes'); return
       case 'close-pane': thenFocusPane(() => { if (ui.layout.activePaneId) ui.closePane(ui.layout.activePaneId) }); return

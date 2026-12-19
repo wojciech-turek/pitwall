@@ -30,6 +30,18 @@ describe('pitwall-hook', () => {
     expect(typeof ev!.t).toBe('number')
   })
 
+  test('"codex" after the session id: the line says the event is Codex\'s; without it, the line is as it always was', async () => {
+    const f = await eventsFile()
+    const payload = '{"hook_event_name":"Stop","session_id":"abc","last_assistant_message":"done"}'
+    await exec(HOOK, [f, 's_test', 'codex'], { env: { ...process.env } as Record<string, string>, input: payload })
+    await run(f, payload)
+    const [codex, claude] = await lines(f)
+    expect(codex.endsWith(',"agent":"codex"}')).toBe(true)
+    expect(parseEventLine(codex)).toMatchObject({ e: 'Stop', sid: 'abc', agent: 'codex' })
+    expect(claude).not.toContain('agent"')
+    expect(claude.endsWith(',"desc":null}')).toBe(true)
+  })
+
   test('invalid stdin -> exit 0, no line', async () => {
     const f = await eventsFile()
     const r = await run(f, 'not json {')

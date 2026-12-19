@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { AddFolderResult } from '@shared/api'
+import type { AgentKind } from '@shared/types'
 import { clearDraft, clearSessionDrafts } from '../editor/drafts'
 import * as L from './layout'
 import type { Layout, Zone } from './layout'
@@ -20,9 +21,9 @@ export type DialogState =
   | { type: 'settings' }
   | { type: 'update' }
   /** Signing in to a Claude account: a new one (addId) or one added already (accountId). */
-  | { type: 'account-login'; termId: string; addId?: string; accountId?: string; label?: string }
+  | { type: 'account-login'; termId: string; addId?: string; accountId?: string; label?: string; agent?: AgentKind }
   /** "Move N running sessions to <label> too?", after Switch. */
-  | { type: 'switch-account'; accountId: string; label: string; now: number; later: number }
+  | { type: 'switch-account'; accountId: string; label: string; now: number; later: number; agent?: AgentKind }
   | { type: 'review-comment'; sessionId: string; path: string; fromLine: number; toLine: number; quote: string }
   | { type: 'discard-file'; sessionId: string; tabId: string; name: string }
 

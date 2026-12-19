@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest'
 import {
-  __accountsStore, __pushAccounts, bestOther, moveNotice, moveTargets, panelMode, panelRows, staleNote, switchAccount, switchPrompt
+  __accountsStore, __pushAccounts, accountsOf, bestOther, codexInstalled, continueInLabel, moveNotice, moveTargets, panelMode, panelRows,
+  staleNote, switchAccount, switchPendingText, switchPrompt, switchTarget
 } from '../../src/renderer/src/state/accounts'
-import type { AccountView } from '../../src/shared/types'
+import type { AccountView, SessionView } from '../../src/shared/types'
 
 const acct = (o: Partial<AccountView> = {}): AccountView =>
   ({ id: 'default', account: '/h/.claude', label: 'me@x.com', active: true, sessions: 0, signedIn: true, ...o })
@@ -115,7 +116,7 @@ describe('Switch', () => {
     const dialogs: unknown[] = []
     await switchAccount(api, { id: 'a1', label: 'b@x.com' }, (d) => dialogs.push(d))
     expect(calls).toEqual([['count', 'a1'], ['setActive', 'a1', false]])
-    expect(dialogs).toEqual([{ type: 'switch-account', accountId: 'a1', label: 'b@x.com', now: 3, later: 1 }])
+    expect(dialogs).toEqual([{ type: 'switch-account', accountId: 'a1', label: 'b@x.com', now: 3, later: 1, agent: 'claude' }])
   })
 })
 
@@ -158,5 +159,66 @@ describe("a session's own account controls", () => {
   test('no other account: nothing to offer', () => {
     expect(bestOther([acct()], 'default', now)).toBeUndefined()
     expect(bestOther([acct(), pinnedRow], 'default', now)).toBeUndefined()
+  })
+})
+
+describe('Claude and Codex accounts side by side', () => {
+  const cdx = (o: Partial<AccountView> = {}): AccountView =>
+    acct({ id: 'default', account: '/h/.codex', label: 'me@x.com', agent: 'codex', ...o })
+  const list = [acct(), other(), cdx(), cdx({ id: 'cdx_2', account: '/d/cdx_2', label: 'two@x.com', active: false })]
+
+  test('each tab lists its own agent\'s accounts (rows from before Codex are Claude\'s)', () => {
+    expect(accountsOf(list, 'claude').map((a) => a.account)).toEqual(['/h/.claude', '/d/a1'])
+    expect(accountsOf(list, 'codex').map((a) => a.account)).toEqual(['/h/.codex', '/d/cdx_2'])
+  })
+
+  test('a session moves only to its own agent\'s accounts, and its notice names them', () => {
+    const codexSession = { agent: 'codex' as const, accountId: 'default', accountPinned: false }
+    expect(moveTargets(list, codexSession).map((a) => a.id)).toEqual(['cdx_2'])
+    expect(moveTargets(list, { accountId: 'default', accountPinned: false }).map((a) => a.id)).toEqual(['a1'])
+    expect(moveNotice({ ...codexSession, moveTo: 'cdx_2' }, list)?.text).toBe('Moves to two@x.com when it finishes.')
+  })
+
+  test('"This session" marks only the selected session\'s own agent\'s account', () => {
+    const selected = { agent: 'codex' as const, accountId: 'cdx_2', account: '/d/cdx_2', accountPinned: false }
+    expect(panelRows(accountsOf(list, 'codex'), selected, now).map((r) => r.note)).toEqual([undefined, 'This session'])
+    expect(panelRows(accountsOf(list, 'claude'), { ...selected, accountId: 'a1' }, now).map((r) => r.note)).toEqual([undefined, undefined])
+  })
+
+  test('the plan shows on a Codex row; the limit banner only ever suggests a Claude account', () => {
+    expect(panelRows([cdx({ plan: 'Team' })], undefined, now)[0].plan).toBe('Team')
+    expect(bestOther(list, 'default', now)?.id).toBe('a1')
+  })
+
+  test('Switch on a Codex account: asked and switched for Codex, and the dialog says Codex restarts', async () => {
+    const calls: unknown[] = []
+    const opened: unknown[] = []
+    const pitwall = {
+      countMovable: async (...a: unknown[]) => { calls.push(['count', ...a]); return { now: 1, later: 0 } },
+      setActiveAccount: async (...a: unknown[]) => { calls.push(['set', ...a]); return { now: 0, later: 0 } }
+    }
+    await switchAccount(pitwall, { id: 'cdx_2', label: 'two@x.com', agent: 'codex' }, (d) => opened.push(d))
+    expect(calls).toEqual([['count', 'cdx_2', 'codex'], ['set', 'cdx_2', false, 'codex']])
+    expect(opened).toEqual([{ type: 'switch-account', accountId: 'cdx_2', label: 'two@x.com', now: 1, later: 0, agent: 'codex' }])
+    expect(switchPrompt('two@x.com', { now: 1, later: 0 }, 'codex').warning)
+      .toBe('Moving restarts Codex in each session. Anything it was running in the background stops.')
+  })
+})
+
+describe('continuing a session in the other agent', () => {
+  const s = (o: Partial<SessionView> = {}) => ({ agent: undefined, switchTo: undefined, movedFrom: undefined, ...o }) as SessionView
+  test('Claude → Codex when Codex is installed; Codex → Claude always; nothing while a switch or a move is under way', () => {
+    expect(switchTarget(s(), true)).toBe('codex')
+    expect(switchTarget(s(), false)).toBeNull()
+    expect(switchTarget(s({ agent: 'codex' }), false)).toBe('claude')
+    expect(switchTarget(s({ switchTo: 'codex' }), true)).toBeNull()
+    expect(switchTarget(s({ movedFrom: 'default' }), true)).toBeNull()
+    expect(continueInLabel('codex')).toBe('Continue in Codex')
+    expect(switchPendingText(s({ switchTo: 'codex' }))).toBe('Will continue in Codex when Claude finishes its turn.')
+    expect(switchPendingText(s({ agent: 'codex', switchTo: 'claude' }))).toBe('Will continue in Claude when Codex finishes its turn.')
+  })
+  test('Codex counts as installed when it has accounts listed (Pitwall lists none without `codex`)', () => {
+    expect(codexInstalled([{ account: '/c', label: 'c', active: true, sessions: 0, signedIn: true }])).toBe(false)
+    expect(codexInstalled([{ account: '/x', label: 'x', active: true, sessions: 0, signedIn: false, agent: 'codex' }])).toBe(true)
   })
 })

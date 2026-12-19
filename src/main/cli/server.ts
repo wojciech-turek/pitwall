@@ -172,9 +172,12 @@ export class CliServer {
   private async newSession(caller: SessionView, args: Record<string, unknown>): Promise<Reply> {
     const title = args.title
     if (typeof title !== 'string' || !title.trim() || title.length > 200) return fail('A title (1 to 200 characters) is required.')
+    // Without --agent, the helper runs its parent's agent (the starter decides). Codex only where it's installed.
+    const agent = args.agent === 'claude' || args.agent === 'codex' ? args.agent : undefined
     const res = await this.deps.manager.start({
       requestId: randomUUID(), subProjectId: caller.subProjectId, title, branchMode: 'new',
-      branch: str(args.branch) ?? '', baseBranch: str(args.base), createdBy: caller.id, initialPrompt: str(args.prompt)
+      branch: str(args.branch) ?? '', baseBranch: str(args.base), createdBy: caller.id, initialPrompt: str(args.prompt),
+      ...(agent ? { agent } : {})
     }, () => {})
     if (!res.ok) return fail(res.error)
     const s = this.deps.manager.snapshot().sessions.find((x) => x.id === res.sessionId)

@@ -361,6 +361,24 @@ describe('SessionManager', () => {
     expect(store.state.sessions[0].pastClaudeIds).toEqual(['c-0', 'claude-a', 'c-2'])
   })
 
+  test("a session that switched agent: only its own agent's conversation ids count (the other's late events never do)", async () => {
+    // Claude, then Codex (after a switch, saved in agentIds), whose events say they're Codex's; then Claude's goodbye.
+    await addSession('a', { agent: 'codex', claudeSessionId: '', agentIds: { claude: 'claude-1' }, pastClaudeIds: ['claude-1'] }, [
+      { e: 'SessionStart', sid: 'claude-1' }, { e: 'pitwall:launch', mode: 'new', agent: 'codex', prompt: true },
+      { e: 'SessionStart', sid: 'codex-1', agent: 'codex' }, { e: 'SessionEnd', sid: 'claude-1', reason: 'other' }
+    ])
+    const m = await ready()
+    await waitFor(async () => store.state.sessions[0].claudeSessionId === 'codex-1', 8000, 'codex sid')
+    // Live too: a late Claude event doesn't take the session back.
+    await ev('a', { e: 'Stop', sid: 'claude-1', msg: 'late claude' })
+    await ev('a', { e: 'Stop', sid: 'codex-1', msg: 'codex reply', agent: 'codex' })
+    await waitFor(async () => store.state.sessions[0].lastMessage === 'codex reply', 8000, 'codex reply')
+    expect(store.state.sessions[0].claudeSessionId).toBe('codex-1')
+    expect(store.state.sessions[0].pastClaudeIds).toEqual(['claude-1']) // Codex's ids are never "Claude's earlier ones"
+    expect(m.snapshot().sessions[0].status).toBe('unread')
+    expect((await readFile(join(sessionDir(t.paths, 'a'), 'claude-id'), 'utf8')).trim()).toBe('codex-1')
+  })
+
   test('start tracks the session live and clears the warning after the first event', async () => {
     const m = await ready()
     const res = await m.start(

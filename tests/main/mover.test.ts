@@ -509,3 +509,72 @@ test("a moved session's last usage report is dropped: it was the old account's, 
   expect(existsSync(report)).toBe(false)
 })
 
+
+describe('moving a Codex session between Codex accounts', () => {
+  beforeEach(async () => {
+    await store.update((d) => {
+      d.settings.codexAccounts = [{ id: 'cdx_one', dir: join(tmp, 'data', 'codex-accounts', 'cdx_one'), addedAt: 1 }]
+      d.projects.push(project('pc', [{ key: 'CODEX_HOME', value: join(tmp, 'pinned-codex') }]))
+      d.subProjects.push(sub('spc', 'pc'))
+    })
+  })
+
+  test('only to its own agent\'s accounts', async () => {
+    await add(mkSession('c1', { agent: 'codex', claudeSessionId: '' }))
+    await expect(mover.request('c1', 'a1')).rejects.toThrow('Account not found.')
+    await mover.request('c1', 'cdx_one')
+    expect(get('c1').account).toBe('cdx_one')
+    expect(get('c1').movedFrom).toBe('default')
+    expect(restarts).toEqual(['c1'])
+  })
+
+  test('done when its launcher launches there (Codex reports nothing until its next prompt); failed on move-failed', async () => {
+    await add(mkSession('c1', { agent: 'codex', claudeSessionId: '01a2866b-af94-74b3-8121-4f5ca421caf8' }), mkSession('c2', { agent: 'codex' }))
+    await mover.request('c1', 'cdx_one')
+    emit('c1', 'SessionStart') // not how Codex says it started
+    await settle()
+    expect(get('c1').movedFrom).toBe('default')
+    emit('c1', 'pitwall:launch', { mode: 'resume', agent: 'codex' })
+    await settle()
+    expect(get('c1').movedFrom).toBeUndefined()
+    expect(existsSync(marker('c1'))).toBe(false)
+    await mover.request('c2', 'cdx_one')
+    emit('c2', 'pitwall:move-failed')
+    await settle()
+    expect(get('c2').account).toBeUndefined() // back on the default Codex account
+    expect(extras).toContainEqual(['c2', { moveError: "Couldn't continue this conversation on cdx_one." }])
+  })
+
+  test('Switch counts and moves only that agent\'s sessions; a project setting CODEX_HOME pins its Codex sessions', async () => {
+    await add(
+      mkSession('c1', { agent: 'codex' }), mkSession('k1'), mkSession('cp', { agent: 'codex', subProjectId: 'spc' }),
+      mkSession('kp', { subProjectId: 'spc' })
+    )
+    expect(mover.countMovable('cdx_one', 'codex')).toEqual({ now: 1, later: 0 })
+    expect(mover.countMovable('a1', 'claude')).toEqual({ now: 2, later: 0 }) // k1, and kp (the project pins Codex only)
+    await expect(mover.request('cp', 'cdx_one')).rejects.toThrow("This session's project sets its own Codex account.")
+    await mover.requestAll('cdx_one', 'codex')
+    expect(get('c1').account).toBe('cdx_one')
+    expect(get('k1').account).toBeUndefined()
+  })
+
+  test('found mid-move when Pitwall starts: launched there is done, move-failed goes back, nothing yet relaunches', async () => {
+    await add(
+      mkSession('c1', { agent: 'codex', account: 'cdx_one', movedFrom: 'default' }),
+      mkSession('c2', { agent: 'codex', account: 'cdx_one', movedFrom: 'default' }),
+      mkSession('c3', { agent: 'codex', account: 'cdx_one', movedFrom: 'default' })
+    )
+    for (const id of ['c1', 'c2', 'c3']) writeFileSync(marker(id), 'default\n')
+    const after = Date.now() + 5000
+    savedEvents.set('c1', [{ c: 'c1', t: after, e: 'pitwall:launch', mode: 'resume', agent: 'codex' }])
+    savedEvents.set('c2', [{ c: 'c2', t: after, e: 'pitwall:move-failed' }, { c: 'c2', t: after, e: 'pitwall:exited', code: 1 }])
+    mover.stop()
+    restarts = []
+    mover = make()
+    mover.start()
+    await settle()
+    expect(get('c1').movedFrom).toBeUndefined()
+    expect(get('c2').account).toBeUndefined()
+    expect(restarts.sort()).toEqual(['c2', 'c3'])
+  })
+})
