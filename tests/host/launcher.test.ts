@@ -1065,7 +1065,8 @@ describe('the host launcher running Codex (Windows, and macOS without tmux)', ()
       const profile = join(dir, 'profile')
       mkdirSync(join(profile, '.codex', 'sessions', '2026', '12', '18'), { recursive: true })
       writeFileSync(join(profile, '.codex', 'sessions', '2026', '12', '18', `rollout-2026-12-18T00-52-11-${CID}.jsonl`), '')
-      const { CODEX_HOME: _h, ...vars } = winVars()
+      const vars: Record<string, string> = { ...winVars() }
+      delete vars.CODEX_HOME
       writeEnv({ ...vars, PITWALL_CODEX_HOOK: '' })
       writeFileSync(join(sd, 'claude-id'), `${CID}\n`)
       launcher({ platform: 'win32', env: { ...env, HOME: join(dir, 'elsewhere'), USERPROFILE: profile }, isFile }).start()
