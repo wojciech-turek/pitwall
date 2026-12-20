@@ -62,7 +62,7 @@ let mgr: FakeManager
 let server: CliServer
 let sock: string
 
-async function boot(o: { idleMs?: number } = {}): Promise<void> {
+async function boot(o: { idleMs?: number; browser?: { call(sessionId: string, tool: string, args: Record<string, unknown>): Promise<{ text: string; image?: { data: string; mimeType: string }; isError?: boolean }> } } = {}): Promise<void> {
   server = new CliServer({ key: KEY, socketPath: sock, manager: mgr, ...o })
   await server.start()
 }
@@ -94,6 +94,32 @@ beforeEach(async () => {
 afterEach(async () => {
   await server?.stop()
   await rm(dir, { recursive: true, force: true })
+})
+
+describe('browser (the built-in browser\'s tools)', () => {
+  test("a call reaches the caller's own browser, whatever session the arguments name", async () => {
+    const calls: unknown[] = []
+    await boot({ browser: { call: async (sessionId, tool, args) => { calls.push({ sessionId, tool, args }); return { text: 'ok', image: { data: 'QQ==', mimeType: 'image/png' } } } } })
+    const r = await call('me', 'browser', { tool: 'browser_click', args: { ref: 'e3', session: 'other' }, session: 'other' })
+    expect(r).toEqual({ ok: true, text: 'ok', image: { data: 'QQ==', mimeType: 'image/png' } })
+    expect(calls).toEqual([{ sessionId: 'me', tool: 'browser_click', args: { ref: 'e3', session: 'other' } }])
+  })
+  test('a wrong token never reaches the browser; a tool error is passed on as one', async () => {
+    let called = 0
+    await boot({ browser: { call: async () => { called++; return { text: 'No such element.', isError: true } } } })
+    expect(await call('me', 'browser', { tool: 'browser_snapshot' }, cliToken(KEY, 'other'))).toEqual({ ok: false, error: 'Not a Pitwall session.' })
+    expect(called).toBe(0)
+    expect(await call('me', 'browser', { tool: 'browser_snapshot', args: 'junk' })).toEqual({ ok: true, text: 'No such element.', isError: true })
+    expect(await call('me', 'browser', {})).toEqual({ ok: false, error: 'No tool named.' })
+  })
+  test('works with the pitwall command turned off (they are separate settings), and says so when there is no browser', async () => {
+    mgr.settings = { agentCli: false }
+    await boot({ browser: { call: async () => ({ text: 'ok' }) } })
+    expect(await call('me', 'browser', { tool: 'browser_snapshot' })).toEqual({ ok: true, text: 'ok' })
+    await server.stop()
+    await boot()
+    expect((await call('me', 'browser', { tool: 'browser_snapshot' })).ok).toBe(false)
+  })
 })
 
 describe('auth', () => {

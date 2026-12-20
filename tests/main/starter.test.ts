@@ -9,7 +9,7 @@ import { GitClient } from '../../src/main/git'
 import { forwardSlashes } from '../../src/main/hooks/settings'
 import { eventsFile, sessionDir } from '../../src/main/paths'
 import { KeyedMutex } from '../../src/main/sessions/mutex'
-import { AGENT_NOTE, AGENT_NOTE_WINDOWS, agentNote, prepareNewSession, startSession, writeSessionFiles, type StarterDeps } from '../../src/main/sessions/starter'
+import { AGENT_NOTE, AGENT_NOTE_WINDOWS, agentNote, BROWSER_NOTE, prepareNewSession, startSession, writeSessionFiles, type StarterDeps } from '../../src/main/sessions/starter'
 import { PortAllocator } from '../../src/main/ports'
 import { Store } from '../../src/main/store'
 import type { SessionBackend } from '../../src/main/backend'
@@ -287,6 +287,61 @@ describe('startSession', () => {
     expect(vars.PITWALL_NODE).toBe(process.execPath)
     expect(vars.PITWALL_CLI_JS).toBe('/app/out/cli/index.js')
     expect(vars.PITWALL_CLI_DIR).toBe(t.paths.cliBinDir)
+  })
+
+  test("the built-in browser's tools: Claude gets mcp.json, the allow rule and a word in the note; off in Settings removes them", async () => {
+    const { sp } = await addRepo()
+    deps = { ...deps, cliKey: Buffer.alloc(32, 7), cliJs: '/app/out/cli/index.js', mcpJs: '/app/out/mcp/index.js' }
+    await start(input(sp))
+    const s = store.state.sessions[0]
+    const d = sessionDir(t.paths, s.id)
+    const mcp = JSON.parse(await readFile(join(d, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> }
+    // The session's folder, not the token: the server reads the token from env.json there.
+    expect(mcp.mcpServers['pitwall-browser']).toEqual({ command: process.execPath, args: ['/app/out/mcp/index.js', d], env: { ELECTRON_RUN_AS_NODE: '1' } })
+    expect(JSON.stringify(mcp)).not.toContain(cliToken(Buffer.alloc(32, 7), s.id))
+    const settings = JSON.parse(await readFile(join(d, 'hooks.json'), 'utf8')) as { permissions?: { allow: string[] }; hooks: object }
+    expect(settings.permissions).toEqual({ allow: ['mcp__pitwall-browser'] })
+    expect(settings.hooks).toBeTruthy()
+    expect(await readFile(join(d, 'system-note.txt'), 'utf8')).toBe(agentNote(WINDOWS) + '\n\n' + BROWSER_NOTE + '\n')
+    // One line and nothing cmd.exe reads: on Windows it reaches Codex as an argument.
+    expect(BROWSER_NOTE).not.toMatch(/[&|^%!\r\n"]/)
+
+    await store.update((x) => { x.settings.browserTools = false })
+    await writeSessionFiles(s, deps)
+    expect(await has(join(d, 'mcp.json'))).toBe(false)
+    expect((JSON.parse(await readFile(join(d, 'hooks.json'), 'utf8')) as { permissions?: object }).permissions).toBeUndefined()
+    expect(await readFile(join(d, 'system-note.txt'), 'utf8')).toBe(agentNote(WINDOWS) + '\n')
+    // The pitwall command off, the browser on: the note is the browser's alone.
+    await store.update((x) => { x.settings.browserTools = true; x.settings.agentCli = false })
+    await writeSessionFiles(s, deps)
+    expect(await readFile(join(d, 'system-note.txt'), 'utf8')).toBe(BROWSER_NOTE + '\n')
+  })
+
+  test("the built-in browser's tools: Codex gets the server on its command line, approved, and the note on one line", async () => {
+    const { sp } = await addRepo()
+    deps = { ...deps, cliKey: Buffer.alloc(32, 7), cliJs: '/app/out/cli/index.js', mcpJs: '/app/out/mcp/index.js' }
+    const s = { id: 's_cx', subProjectId: sp.id, title: 'C', slug: 'c', claudeSessionId: '', cwd: sp.path, createdAt: 0, lastViewedAt: 0, agent: 'codex' } as Session
+    const d = sessionDir(t.paths, s.id)
+    await mkdir(d, { recursive: true })
+    await writeSessionFiles(s, deps)
+    const toml = (await readFile(join(d, 'codex-mcp.toml'), 'utf8')).trim()
+    expect(toml).toBe(`{command=${JSON.stringify(process.execPath)},args=["/app/out/mcp/index.js",${JSON.stringify(d)}],env={ELECTRON_RUN_AS_NODE="1"},default_tools_approval_mode="approve"}`)
+    expect(await has(join(d, 'mcp.json'))).toBe(false)
+    const note = JSON.parse((await readFile(join(d, 'codex-note.toml'), 'utf8')).trim()) as string
+    expect(note).toBe(agentNote(WINDOWS) + ' ' + BROWSER_NOTE)
+    expect(note).not.toContain('\n')
+    await store.update((x) => { x.settings.browserTools = false })
+    await writeSessionFiles(s, deps)
+    expect(await has(join(d, 'codex-mcp.toml'))).toBe(false)
+  })
+
+  test('without the command key there is no socket to reach, so no browser tools are offered', async () => {
+    const { sp } = await addRepo()
+    deps = { ...deps, mcpJs: '/app/out/mcp/index.js' }
+    await start(input(sp))
+    const d = sessionDir(t.paths, store.state.sessions[0].id)
+    expect(await has(join(d, 'mcp.json'))).toBe(false)
+    expect((JSON.parse(await readFile(join(d, 'hooks.json'), 'utf8')) as { permissions?: object }).permissions).toBeUndefined()
   })
 
   test('files listed in .worktreeinclude are copied into the new worktree', async () => {

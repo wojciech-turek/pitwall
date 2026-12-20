@@ -14,6 +14,8 @@ const intersects = (a: DOMRect, b: DOMRect): boolean => a.left < b.right && b.le
 function isCovered(el: HTMLElement): boolean {
   const r = el.getBoundingClientRect()
   if (r.width < 1 || r.height < 1) return false
+  // A divider or the sidebar's edge is being dragged: the pointer must not land in the page, and a still image resizes smoothly.
+  if (document.querySelector('.pane-resizing-row, .pane-resizing-column, .resizing-sidebar')) return true
   for (const o of document.querySelectorAll<HTMLElement>(OVERLAYS)) {
     if (!el.contains(o) && intersects(r, o.getBoundingClientRect())) return true
   }

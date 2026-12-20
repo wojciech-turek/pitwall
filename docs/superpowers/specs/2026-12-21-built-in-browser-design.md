@@ -228,6 +228,30 @@ Named and shaped after Playwright MCP, so the models' habits carry over:
 - Real agents, on throwaway folders: Claude Code and Codex each load a page and click through it with the tools.
 - Never against the installed Pitwall.
 
+## As built (2026-12-21): what differs from the above
+
+- **Dialogs.** No OK/Cancel bar. Electron shows a page's dialog as a native box on the window, which the debugger
+  can't answer, so the page's `alert`/`confirm`/`prompt` are replaced before its scripts run: they answer at once
+  (OK; prompt gives its default) and are reported to the agent and in a bar above the page. `browser_handle_dialog`
+  sets the answer to the *next* one. `disableDialogs` and `will-prevent-unload` keep any other box from opening.
+- **More tools**, to match and pass what Claude in Chrome offers: `browser_get_text`, `browser_mouse_click_xy`,
+  `browser_drag`, `browser_scroll`, `browser_resize` (device emulation, mobile too), `browser_close`,
+  `browser_clear_data`. Refs are also given to plain text, so anything visible can be clicked.
+- **Memory** (asked for on 2026-12-21): nothing exists until the tab or a tool is used; a browser neither on screen
+  nor used for 15 minutes is closed with its address kept (`PITWALL_BROWSER_IDLE_MS` for tests); the agent and
+  the ⋯ menu can close it or wipe its data; the menu shows the memory closing frees.
+- **The token** isn't in the environment the MCP server is given: the server is passed the session's folder and
+  reads the socket and token from `env.json` there (owner-only), so nothing depends on which variables an agent
+  passes on. Verified with real Claude Code 2.1 and Codex 0.179: both load the server, neither asks before a tool
+  (Claude by the allow rule, Codex by `default_tools_approval_mode="approve"`), both see screenshots.
+- **A new page loads `about:blank` before the debugger's first command**: on a view that has loaded nothing,
+  `Page.enable` never answers.
+- **Windows** is in the same change: the `pitwall` command's named pipe was merged in, and the tools are wired
+  wherever that socket exists. Proven on the Mac in the Windows arrangement (host launcher, Node stubs); on
+  Windows itself only by CI.
+- **DevTools** is in the ⋯ menu, not a toolbar button.
+- Not built: keyboard shortcuts inside the tab (⌘L, ⌘R); the text tree of frames from another site.
+
 ## Calls made here (not decided by the user)
 
 - `WebContentsView` detached when off screen (from the test).
