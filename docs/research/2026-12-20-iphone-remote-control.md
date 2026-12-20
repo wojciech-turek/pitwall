@@ -4,18 +4,22 @@ Research, 20 December 2026. No product code was changed.
 
 ## Summary
 
-There are two good answers, and they fit together.
+Updated 21 December after the user's feedback: Claude's Remote Control is out (it doesn't always work, and it
+doesn't cover Codex). The goal is an app paired with Pitwall that reaches every session.
 
-1. **Now, with no code:** turn on Claude Code's own Remote Control for every session. The Claude iOS app then lists
-   each Pitwall session by its title, shows the conversation, takes prompts, forwards permission prompts and questions,
-   and sends push notifications. It keeps working when Pitwall is quit, because the `claude` process in tmux holds the
-   connection. It covers four of the five needs for Claude sessions.
-2. **Next, built into Pitwall:** a small web app (PWA) served by Pitwall on localhost and reached over Tailscale Serve.
-   It gives what Remote Control can't: the Pitwall view of all sessions (status, PR, project), starting a session the
-   Pitwall way (worktree, branch, git identity, account), and Codex sessions. It adds web push from Pitwall itself.
+That is possible. Nothing in Pitwall's design or in iOS stands in the way, and other tools already do it (Happy, an
+open-source phone app for Claude Code and Codex, pairs by QR code and talks through an encrypted relay).
 
-I don't recommend a public tunnel, a native iOS app, or a chat bot as the main route. SSH + tmux works today and is
-worth keeping as an emergency fallback.
+1. **Most of the work is on the Mac, and it is the same for any kind of app:** a remote API in Pitwall (sessions,
+   replies, send, start, approve), pairing by QR code, and a way for the phone to reach the Mac.
+2. **The app itself can be a web app added to the Home Screen or a native app.** The web app is about a week and
+   needs no Apple account or server. The native app is several weeks and needs both, and gives Approve and Deny on
+   the lock screen, Face ID and more dependable push.
+3. **Recommended order:** build the Mac side and a web app over Tailscale first, use it, then decide on native. The
+   Mac side is not thrown away.
+
+See "A paired Pitwall app" below for the design. The option comparison that follows was written first and is kept
+for reference.
 
 | Need | Remote Control (today) | Pitwall PWA over Tailscale |
 |---|---|---|
@@ -208,6 +212,61 @@ OpenAI's phone control (ChatGPT app, May 2026) is tied to the Codex desktop app 
 it reaches a Codex CLI session in a terminal. So for Codex sessions in Pitwall, only Pitwall's own route (option 2,
 or 4 and 7 meanwhile) works.
 
+## A paired Pitwall app
+
+### How it would work
+
+- **Pairing.** Pitwall shows a QR code (Settings → Phone). It holds the Mac's public key, a one-time code and where
+  to connect. The phone scans it, makes its own key pair and sends its public key. From then on each side proves
+  itself with its key. Pitwall lists paired phones and can remove one, which cuts it off at once.
+- **What the phone gets.** The snapshot as a live stream (every session, grouped by project, with status, PR, last
+  message), the full last reply, send text, start a session, and for a session that needs you, the screen and the
+  keys to answer it. Later a live terminal. Claude and Codex sessions are the same to it, since it works on
+  Pitwall's sessions and terminals, not on Claude's.
+- **Push.** Pitwall's `maybeNotify` already picks the moments. It gets a second sender next to the macOS one.
+
+### How the phone reaches the Mac
+
+| | Private network (Tailscale) | Pitwall relay |
+|---|---|---|
+| How | The phone connects straight to the Mac over the tailnet | Mac and phone both connect out to a small server that passes messages between them |
+| On the phone | The Tailscale app, VPN on | Nothing extra |
+| Server to run | None | One small one (a cheap VPS or a Cloudflare Worker) |
+| Who can see content | Nobody in between | Nobody, if messages are encrypted end to end with the pairing keys; the relay passes ciphertext |
+| Who can reach the Mac | Only devices in the tailnet | Only the relay, over a connection the Mac opened; no open port |
+| Effort | Small | About a week more, plus running it |
+
+The relay is the route that feels like a product: scan the code and it works anywhere. Tailscale is the route with
+nothing to run. The API and pairing are the same for both, so the relay can be added later without redoing the
+app. On the same Wi-Fi the phone could also connect directly, as a third path.
+
+### Web app or native app
+
+| | Web app on the Home Screen | Native app |
+|---|---|---|
+| Effort for the app | About a week | 3 to 5 weeks, then upkeep |
+| Apple developer account | No | Yes, 99 USD a year |
+| Install | Open a link, Add to Home Screen | TestFlight (builds expire after 90 days) or the App Store |
+| Push | Web push; the Mac sends it itself, no shared secret | APNs; the sender holds a signing key, so for anyone but you it must be a server, not the Mac |
+| Approve from the lock screen | No, the tap opens the app | Yes, Approve and Deny buttons on the notification |
+| Face ID before acting | No | Yes |
+| Live status on the lock screen | No | Yes (Live Activities) |
+| Scan the pairing QR | Camera opens the link | In the app |
+
+A native app could be written with Expo (React Native), which would let it share TypeScript types and some logic
+with Pitwall, or in SwiftUI. If Pitwall's other users should get the app too, native also means a push server that
+Pitwall's author runs for everyone, and App Store review.
+
+### Prior art
+
+- **Happy** (and its fork Happier): open-source phone apps for Claude Code and Codex. Pair by QR code, end-to-end
+  encrypted through their relay. They work by starting sessions with their own `happy` command in place of `claude`
+  or `codex`, so they see their own sessions, not Pitwall's (my reading of the App Store text; not tested). They
+  show the design works and are worth reading before writing the protocol. They are not a replacement: no Pitwall
+  overview, projects, worktrees or PR state.
+- **OpenClaw's iOS app** pairs with a gateway on the user's computer by QR or setup code, the owner approves the
+  pairing, and the suggested remote path is Tailscale Serve. Same shape as proposed here.
+
 ## Security
 
 Whoever reaches the control surface can make an agent run any command as the user, with the user's SSH keys and
@@ -257,63 +316,58 @@ For Pitwall's own web app:
 
 ## Recommendation
 
-Use Remote Control for talking to a Claude session, and build the Pitwall PWA over Tailscale for everything around
-it. Remote Control is free, native, has the best approval experience and survives Pitwall being quit. It can't give
-the Pitwall overview, start Pitwall sessions, or reach Codex, and those are exactly what the PWA is for. Building the
-PWA's conversation and approval screens first would repeat what the Claude app already does well.
+Build the paired app in Pitwall. Do the Mac side first and put the simplest app on top of it, then decide how far
+to take the app.
+
+Remote Control is dropped, as the user asked. It stays useful only as a comparison for how approvals should feel.
 
 ### Plan
 
-**Step 0: today, no code (about 30 minutes).**
+**Step 1: the Mac side and a first app (about 1.5 weeks).**
 
-1. In a session of each Claude account: `/config` → "Enable Remote Control for all sessions" on, "Push when actions
-   required" on, "Push when Claude decides" on.
-2. Install the Claude app on the iPhone, sign in, allow notifications.
-3. Keep the Mac awake and close Pitwall's window instead of quitting.
-4. Try it for a few days and note: do Pitwall's titles appear, what happens with the second account, what a bypass
-   session looks like, how quickly pushes arrive, whether sessions drop.
-
-**Step 1: make it a Pitwall feature (1 to 2 days).**
-
-- A "Reachable from the Claude app" setting: the launcher passes `--remote-control` (or the setting in Pitwall's
-  `--settings` file, if Step 0 shows it works), so it holds for every account without touching user settings.
+- In Pitwall: the remote API over the manager, pairing by QR code, a list of paired phones with Remove, a log of
+  remote actions, all off until turned on in Settings.
+- Reached over Tailscale Serve, listening on localhost only.
+- The app: a web app added to the Home Screen. The session list as on the desktop, the full last reply, send text
+  to an idle session, start a session in an existing folder.
 - A "Keep the Mac awake while sessions work" setting (`powerSaveBlocker`).
-- Optional: a Pushover or ntfy `Notifier`, mainly for Codex sessions.
 
-**Step 2: Pitwall on the phone, read and reply (about a week).**
+**Step 2: push and answering (about a week).**
 
-- The localhost server, pairing by QR code, the Tailscale identity check.
-- A session list from the snapshot, grouped as on the desktop, with status, PR and last message; the full last reply
-  on tap; send text to an idle session; start a session in an existing folder.
-- For a Claude session, a link that opens it in the Claude app, if a stable link exists (to be checked).
+- Web push through the existing `maybeNotify`. Test delivery on a real iPhone early; this decides how soon native
+  is needed.
+- A session that needs you shows its terminal screen (`capture`) with buttons that send the keys. This works for
+  Claude and Codex. It depends on each agent's menu layout, so it needs tests against the real programs.
 
-**Step 3: push and approvals in the PWA (about a week).**
+**Step 3: decide, after using it for a few weeks.**
 
-- Web push through the existing `maybeNotify`, with the Home Screen install flow.
-- Needs-you sessions show the terminal screen (`capture`) and buttons that send the keys. This is what makes Codex
-  sessions answerable. It depends on the agents' menu layout, so it needs tests against real Claude and Codex.
+- **Stay with the web app** if push arrives reliably and opening the app to approve is fine.
+- **Go native** if you want lock-screen Approve and Deny, Face ID, or web push proves unreliable. Needs the Apple
+  account and, for push, either a key on your own Mac (your use only) or a small push server.
+- **Add the relay** if keeping Tailscale on is a nuisance, or the app should work for other Pitwall users.
 
 **Step 4: only if needed.**
 
-- A background service so the phone route works with Pitwall quit.
-- A live terminal in the PWA (xterm.js over a WebSocket; the attach API already exists).
-- A native app.
+- A background service so the phone works with Pitwall quit (the Pitwall host in `src/host` is the model).
+- A live terminal in the app (the attach API already exists).
+
+Until Step 1 exists: SSH with Blink over Tailscale reaches every session today, and a Pushover or ntfy sender
+(half a day) would give push for both Claude and Codex.
 
 ## Open questions for the user
 
-1. Is storing transcripts on Anthropic's servers while Remote Control is connected acceptable for all your projects,
-   including work for clients or an employer? If not for some, should the setting be per project?
-2. Which claude.ai plan and how many accounts do you use day to day? If two or more are busy at once, the Claude app
-   may show only one at a time, and the PWA moves up in priority.
-3. Do you already use Tailscale, and are you fine with keeping its VPN on on the iPhone? If not, the alternative is
-   Cloudflare Tunnel with Access, at the cost of a public endpoint.
-4. Is the Mac a desktop that stays on, or a MacBook you close and carry? The second changes what "remote" can mean.
-5. How much do you use Codex sessions? If rarely, Steps 0 and 1 may be enough for a long time.
-6. Many of your sessions run in bypass mode and never ask for approval. Is approving from the phone a real need, or
-   are "it finished" and "send the next prompt" the main cases?
-7. Should the phone be able to start sessions in any folder, or only in folders you mark as allowed?
-8. Should archiving, PR actions and the dev server be reachable from the phone at all? I assumed no for the first
-   versions.
+1. Is the app for you alone, or should every Pitwall user be able to get it? For others it needs a relay and a push
+   server that you run, and the App Store.
+2. Do you already use Tailscale, and is keeping its VPN on on the iPhone acceptable for the first version? If not,
+   the relay moves into Step 1.
+3. Would a web app on the Home Screen count as "an app" for you to start with, or is native the point?
+4. If native: Expo (React Native) or Swift? Do you have an Apple developer account?
+5. Is the Mac a desktop that stays on, or a MacBook you close and carry?
+6. Many sessions run in bypass mode and never ask. Is approving from the phone a main need, or are "it finished"
+   and "send the next prompt" the main cases?
+7. Should the phone start sessions in any folder, or only in folders you allow?
+8. Should archiving, PR actions and the dev server be reachable from the phone? I assumed no at first.
+9. Must it work while Pitwall is quit? That decides how early the background service is needed.
 
 ## Sources
 
@@ -331,3 +385,7 @@ PWA's conversation and approval screens first would repeat what the Claude app a
 - [ntfy known issues](https://docs.ntfy.sh/known-issues/) and [ntfy FAQ](https://docs.ntfy.sh/faq/)
 - [Pushover pricing](https://pushover.net/pricing) and [Pushover message API](https://pushover.net/api)
 - [Work with Codex from anywhere, OpenAI](https://openai.com/index/work-with-codex-from-anywhere/)
+- [Happy: Codex & Claude Code App, App Store](https://apps.apple.com/app/id6748571505) and
+  [Happier, App Store](https://apps.apple.com/app/id6758554297)
+- [OpenClaw iOS app docs](https://docs.openclaw.ai/platforms/ios.md)
+- [Establishing a token-based connection to APNs, Apple](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns)
