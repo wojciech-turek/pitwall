@@ -185,7 +185,8 @@ export const useUi = create<UiState>()((set, get) => ({
       const tabs = cur.filter((t) => t.id !== tabId)
       const activeTab =
         s.activeTab[sessionId] === tabId
-          ? { ...s.activeTab, [sessionId]: tabs[idx - 1].id }
+          // The left neighbour, but never the Browser tab: closing a file mustn't open a browser nobody asked for.
+          ? { ...s.activeTab, [sessionId]: (tabs[idx - 1].id === 'browser' ? tabs[idx - 2] : tabs[idx - 1]).id }
           : s.activeTab
       const dirty = { ...s.dirty }
       delete dirty[`${sessionId}:${tabId}`]
