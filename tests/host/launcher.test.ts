@@ -454,6 +454,48 @@ describe('the host launcher', () => {
     expect(eventList()).toEqual([])
   })
 
+  describe('the pitwall command on PATH', () => {
+    test("its folder goes first on PATH, for Claude and for the Shell tab; a relaunch doesn't add it twice", async () => {
+      writeEnv({ ...baseVars(), PITWALL_CLI_DIR: '/data/cli-bin' })
+      const l = launcher()
+      l.start()
+      await until(() => spawned.length === 1, 'claude started')
+      expect(lastPty().env.PATH).toBe('/data/cli-bin:/usr/bin')
+      lastPty().exit(0)
+      await until(() => screen.includes(MESSAGES.exited(0)), 'exited')
+      l.write('\r')
+      await until(() => spawned.length === 2, 'claude started again')
+      expect(lastPty().env.PATH).toBe('/data/cli-bin:/usr/bin')
+      spawned = []
+      launcher({ spec: { kind: 'shell', sessionDir: sd }, argv: ['/bin/zsh', '-l'] }).start()
+      await until(() => spawned.length === 1, 'shell started')
+      expect(lastPty().file).toBe('/bin/zsh')
+      expect(lastPty().env.PATH).toBe('/data/cli-bin:/usr/bin')
+    })
+
+    test('a PATH the project set is the one it goes in front of; without the variable PATH is left alone', async () => {
+      writeEnv({ ...baseVars(), PITWALL_CLI_DIR: '/data/cli-bin', PATH: '/proj/bin:/usr/bin' })
+      launcher().start()
+      await until(() => spawned.length === 1, 'claude started')
+      expect(lastPty().env.PATH).toBe('/data/cli-bin:/proj/bin:/usr/bin')
+      spawned = []
+      writeEnv(baseVars())
+      launcher().start()
+      await until(() => spawned.length === 1, 'claude started')
+      expect(lastPty().env.PATH).toBe('/usr/bin')
+    })
+
+    test('Windows: joined with ";", in front of the one Path there is, whatever its case', async () => {
+      const dir2 = 'C:\\Users\\Zoë\\AppData\\Roaming\\pitwall\\cli-bin'
+      writeEnv({ ...baseVars(), PITWALL_CLAUDE_BIN: 'C:\\stub\\claude.exe', Pitwall_Cli_Dir: dir2 })
+      launcher({ platform: 'win32', env: { Path: 'C:\\Windows;C:\\stub', ComSpec: 'C:\\Windows\\system32\\cmd.exe' }, isFile: () => true }).start()
+      await until(() => spawned.length === 1, 'claude started')
+      const env = lastPty().env
+      expect(Object.keys(env).filter((k) => k.toUpperCase() === 'PATH')).toEqual(['PATH'])
+      expect(env.PATH).toBe(`${dir2};C:\\Windows;C:\\stub`)
+    })
+  })
+
   test('Windows: Claude found on PATH (a .cmd through cmd.exe), setup in cmd.exe, variables matched whatever their case', async () => {
     const vars = { ...baseVars(), PITWALL_CLAUDE_BIN: 'claude', PITWALL_SETUP_COMMAND: 'pnpm install', PATH: 'C:\\stub' }
     writeEnv(vars)

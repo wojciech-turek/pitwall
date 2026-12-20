@@ -139,7 +139,7 @@ try {
     $appArch = Get-PeMachine $exe
     Report 'PASS' '6' "Pitwall.exe ($appArch) in $AppDir"
     if ($osArch -eq 'ARM64' -and $appArch -eq 'x64') { Report 'INFO' '14' 'an x64 Pitwall on ARM64 Windows: it runs under emulation' }
-    foreach ($f in @('resources\app.asar', 'resources\resources\bin\pitwall-hook.ps1', 'resources\resources\bin\pitwall-statusline.ps1')) {
+    foreach ($f in @('resources\app.asar', 'resources\resources\bin\pitwall-hook.ps1', 'resources\resources\bin\pitwall-statusline.ps1', 'resources\resources\cli\pitwall.cmd', 'resources\resources\cli\pitwall')) {
       if (Test-Path -LiteralPath (Join-Path $AppDir $f)) { Report 'PASS' '6' "$f" } else { Report 'FAIL' '6' "$f is missing" }
     }
     $prebuilds = Join-Path $AppDir "resources\app.asar.unpacked\node_modules\node-pty\prebuilds\win32-$appArch"

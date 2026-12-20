@@ -1,9 +1,13 @@
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
 import { waitFor } from '../helpers/wait'
-import { launchApp, makeE2eEnv, paneText, shellPaneText, type E2eEnv } from './helpers'
+import { WINDOWS } from '../helpers/processes'
+import { launchApp, makeE2eEnv, PACKAGED_EXE, paneText, shellPaneText, type E2eEnv } from './helpers'
 
 test.describe.configure({ mode: 'serial' })
-test.skip(process.env.PACKAGED === '1' || process.platform === 'win32', 'dev build, Unix shell')
+// macOS: the dev build. Windows: the packaged app too, where the command runs Pitwall.exe itself as Node, from PowerShell
+// through pitwall.cmd, and reaches the app over a named pipe.
+const PACKAGED = process.env.PACKAGED === '1'
+test.skip(PACKAGED && !WINDOWS, 'dev build')
 
 let e: E2eEnv
 let app: ElectronApplication | undefined
@@ -18,7 +22,7 @@ test.afterAll(async () => {
 const shellText = (id: string): Promise<string> => shellPaneText(e, id)
 
 test('a session starts a helper with `pitwall new`; it hangs under it and its first prompt reaches Claude', async () => {
-  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh' })) // a plain sh, never the developer's own shell setup
+  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh' }, PACKAGED ? PACKAGED_EXE : undefined)) // a plain sh, never the developer's own shell setup
   await page.getByTestId('create-first-project').click()
   await page.getByTestId('project-name-input').fill('Acme')
   await page.getByTestId('git-name-input').fill('Jane Doe')
@@ -35,7 +39,8 @@ test('a session starts a helper with `pitwall new`; it hangs under it and its fi
   await waitFor(async () => (await paneText(e, aId)).includes('STUB CLAUDE READY'), 15_000, 'ready')
 
   await page.getByTestId('tab-shell').click()
-  await waitFor(async () => /\$ $/.test((await shellText(aId)).trimEnd() + ' '), 20_000, 'sh prompt')
+  // sh's "$ "; on Windows PowerShell's "PS C:\…> " (it starts slowly on a CI runner).
+  await waitFor(async () => (WINDOWS ? />$/ : /\$$/).test((await shellText(aId)).trimEnd()), WINDOWS ? 60_000 : 20_000, 'shell prompt')
   await page.keyboard.type('pitwall new "Child" --prompt hello')
   await page.keyboard.press('Enter')
 

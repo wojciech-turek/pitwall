@@ -51,10 +51,14 @@ export async function installResources(
   for (const name of await readdir(join(fromDir, 'bin'))) {
     await installFile(join(fromDir, 'bin', name), join(paths.binDir, name), 0o755)
   }
-  if (platform === 'win32') return
-  // The `pitwall` command, alone in a folder that goes on a session's PATH.
+  // The `pitwall` command, alone in a folder that goes on a session's PATH. Windows: the batch file for PowerShell and
+  // cmd, and the sh script for Git Bash (which never runs a .cmd for a bare name), side by side as npm's shims are.
   await mkdir(paths.cliBinDir, { recursive: true })
   await installFile(join(fromDir, 'cli', 'pitwall'), join(paths.cliBinDir, 'pitwall'), 0o755)
+  if (platform === 'win32') {
+    await installFile(join(fromDir, 'cli', 'pitwall.cmd'), join(paths.cliBinDir, 'pitwall.cmd'))
+    return
+  }
   await mkdir(dirname(paths.tmuxConf), { recursive: true })
   await installFile(join(fromDir, 'tmux.conf'), paths.tmuxConf)
 }

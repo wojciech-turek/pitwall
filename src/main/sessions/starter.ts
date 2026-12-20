@@ -174,8 +174,8 @@ export async function writeSessionFiles(session: Session, deps: StarterDeps): Pr
     setupCommand: sp.setupCommand,
     devCommand: sp.devCommand,
     userStatusLine,
-    cli: !windows && deps.cliKey && deps.cliJs
-      ? { socket: cliSocketPath(deps.paths.dataDir), token: cliToken(deps.cliKey, session.id), node: process.execPath, js: deps.cliJs, dir: deps.paths.cliBinDir }
+    cli: deps.cliKey && deps.cliJs
+      ? { socket: cliSocketPath(deps.paths.dataDir, deps.platform), token: cliToken(deps.cliKey, session.id), node: process.execPath, js: deps.cliJs, dir: deps.paths.cliBinDir }
       : undefined,
     gitBash: windows && userStatusLine ? findGitBash(deps.env, isFile) ?? undefined : undefined,
     home: deps.home,
@@ -215,7 +215,7 @@ export async function writeSessionFiles(session: Session, deps: StarterDeps): Pr
   const cont = session.continuedFrom ? continueNote(session) : ''
   if (cont) await writeFileAtomic(join(dir, 'continue-note.txt'), cont)
   // What Claude appends to its system prompt: the continue note, then the agent note. Gone when there is neither.
-  const agent = !windows && deps.store.state.settings.agentCli !== false ? AGENT_NOTE : ''
+  const agent = deps.store.state.settings.agentCli !== false ? agentNote(windows) : ''
   const note = [cont.trimEnd(), agent].filter(Boolean).join('\n\n')
   if (note) await writeFileAtomic(join(dir, 'system-note.txt'), note + '\n')
   else await rm(join(dir, 'system-note.txt'), { force: true })
@@ -228,8 +228,7 @@ export async function writeSessionFiles(session: Session, deps: StarterDeps): Pr
  */
 async function writeCodexNote(dir: string, codexHome: string, windows: boolean, deps: StarterDeps): Promise<void> {
   const file = join(dir, 'codex-note.toml')
-  // (The `pitwall` command isn't on Windows: nothing to tell there.)
-  const agent = !windows && deps.store.state.settings.agentCli !== false ? AGENT_NOTE : ''
+  const agent = deps.store.state.settings.agentCli !== false ? agentNote(windows) : ''
   const theirs = await readFile(join(codexHome, 'config.toml'), 'utf8').then(setsDeveloperInstructions, () => false)
   if (agent && !theirs) await writeFileAtomic(file, tomlString(agent) + '\n')
   else await rm(file, { force: true })
@@ -258,6 +257,20 @@ export const AGENT_NOTE =
   'reply; `pitwall list` shows the sessions in this folder; `pitwall send <id> "<text>"` gives a session you started ' +
   'a follow-up. Run `pitwall --help` for details. `pitwall wait` blocks until the session finishes; give it a ' +
   '`--timeout` shorter than your command timeout and run it again if it times out (exit 124).'
+
+/**
+ * Windows: in PowerShell and cmd the command is a batch file, and cmd.exe reads its arguments again: a line break ends
+ * them, and & | < > ^ % mean something to it. A prompt in a file has none of that. (Git Bash runs the command
+ * directly.) The note itself names no such character: it reaches Codex through cmd.exe too.
+ */
+export const AGENT_NOTE_WINDOWS =
+  AGENT_NOTE + ' From PowerShell or cmd, give a first prompt that has line breaks, quotes or special characters as a ' +
+  'file: `pitwall new "<title>" --prompt-file <path>`.'
+
+/** The agent note for this OS. */
+export function agentNote(windows: boolean): string {
+  return windows ? AGENT_NOTE_WINDOWS : AGENT_NOTE
+}
 
 /**
  * What Claude is told in a session that continues a conversation run outside Pitwall. Its recorded system prompt names

@@ -9,7 +9,7 @@ import { GitClient } from '../../src/main/git'
 import { forwardSlashes } from '../../src/main/hooks/settings'
 import { eventsFile, sessionDir } from '../../src/main/paths'
 import { KeyedMutex } from '../../src/main/sessions/mutex'
-import { AGENT_NOTE, prepareNewSession, startSession, writeSessionFiles, type StarterDeps } from '../../src/main/sessions/starter'
+import { AGENT_NOTE, AGENT_NOTE_WINDOWS, agentNote, prepareNewSession, startSession, writeSessionFiles, type StarterDeps } from '../../src/main/sessions/starter'
 import { PortAllocator } from '../../src/main/ports'
 import { Store } from '../../src/main/store'
 import type { SessionBackend } from '../../src/main/backend'
@@ -126,13 +126,11 @@ describe('startSession', () => {
     const d = sessionDir(t.paths, s.id)
     expect(await readFile(join(d, 'initial-prompt.txt'), 'utf8')).toBe('Add a README line')
     if (!WINDOWS) expect((await stat(join(d, 'initial-prompt.txt'))).mode & 0o777).toBe(0o600) // (no POSIX modes on Windows)
-    if (WINDOWS) expect(await has(join(d, 'system-note.txt'))).toBe(false) // no agent note on Windows
-    else {
-      const note = await readFile(join(d, 'system-note.txt'), 'utf8')
-      expect(note).toContain('You are running inside Pitwall')
-      expect(note).toContain('`pitwall new "<title>" --prompt "<task>"`')
-      expect(note).toBe(AGENT_NOTE + '\n')
-    }
+    const note = await readFile(join(d, 'system-note.txt'), 'utf8')
+    expect(note).toContain('You are running inside Pitwall')
+    expect(note).toContain('`pitwall new "<title>" --prompt "<task>"`')
+    expect(note).toBe(agentNote(WINDOWS) + '\n')
+    expect(agentNote(false)).toBe(AGENT_NOTE)
     expect(AGENT_NOTE.endsWith(' Run `pitwall --help` for details. `pitwall wait` blocks until the session finishes; give it a `--timeout` shorter than your command timeout and run it again if it times out (exit 124).')).toBe(true)
     expect(await has(join(d, 'continue-note.txt'))).toBe(false)
   })
@@ -236,7 +234,7 @@ describe('startSession', () => {
     await start(input(sp))
     const s = store.state.sessions[0]
     const f = join(sessionDir(t.paths, s.id), 'system-note.txt')
-    expect(await has(f)).toBe(!WINDOWS) // (Windows never writes the agent note)
+    expect(await has(f)).toBe(true)
     await store.update((d) => { d.settings.agentCli = false })
     await writeSessionFiles(s, deps)
     expect(await has(f)).toBe(false)
@@ -248,27 +246,36 @@ describe('startSession', () => {
     const d = sessionDir(t.paths, store.state.sessions[0].id)
     const cont = await readFile(join(d, 'continue-note.txt'), 'utf8')
     const note = await readFile(join(d, 'system-note.txt'), 'utf8')
-    if (WINDOWS) expect(note).toBe(cont.trimEnd() + '\n') // the continue note alone
-    else {
-      expect(note.startsWith(cont + '\n')).toBe(true)
-      expect(note).toContain('You are running inside Pitwall')
-    }
+    expect(note.startsWith(cont + '\n')).toBe(true)
+    expect(note).toContain('You are running inside Pitwall')
     await store.update((x) => { x.settings.agentCli = false })
     await writeSessionFiles(store.state.sessions[0], deps)
     expect(await readFile(join(d, 'system-note.txt'), 'utf8')).toBe(cont)
   })
 
-  test('Windows gets no agent note and no pitwall command variables', async () => {
+  test('Windows gets the pitwall command too: its variables with a named pipe for the socket, and the note with a word on prompts in PowerShell and cmd', async () => {
     const { sp } = await addRepo()
-    deps = { ...deps, platform: 'win32', cliKey: Buffer.alloc(32, 1), cliJs: '/x/cli.js' }
+    const key = Buffer.alloc(32, 1)
+    deps = { ...deps, platform: 'win32', cliKey: key, cliJs: 'C:\\app\\out\\cli\\index.js' }
     const s = { id: 's_w', subProjectId: sp.id, title: 'W', slug: 'w', claudeSessionId: 'c', cwd: sp.path, createdAt: 0, lastViewedAt: 0 } as Session
     await mkdir(sessionDir(t.paths, s.id), { recursive: true })
     await writeSessionFiles(s, deps)
-    expect(await has(join(sessionDir(t.paths, s.id), 'system-note.txt'))).toBe(false)
-    expect(await readFile(join(sessionDir(t.paths, s.id), 'env.json'), 'utf8')).not.toContain('PITWALL_CLI')
+    const note = await readFile(join(sessionDir(t.paths, s.id), 'system-note.txt'), 'utf8')
+    expect(note).toBe(AGENT_NOTE_WINDOWS + '\n')
+    expect(note.startsWith(AGENT_NOTE + ' From PowerShell or cmd,')).toBe(true)
+    expect(note).toContain('`pitwall new "<title>" --prompt-file <path>`')
+    // It reaches Codex as an argument through cmd.exe: none of the characters cmd reads, and one line.
+    expect(AGENT_NOTE_WINDOWS).not.toMatch(/[&|^%!\r\n]/)
+    const vars = JSON.parse(await readFile(join(sessionDir(t.paths, s.id), 'env.json'), 'utf8')) as Record<string, string>
+    expect(vars.PITWALL_CLI_SOCKET).toBe(cliSocketPath(t.paths.dataDir, 'win32'))
+    expect(vars.PITWALL_CLI_SOCKET).toMatch(/^\\\\\.\\pipe\\pitwall-cli-[0-9a-f]{16}$/)
+    expect(vars.PITWALL_CLI_TOKEN).toBe(cliToken(key, s.id))
+    expect(vars.PITWALL_NODE).toBe(process.execPath)
+    expect(vars.PITWALL_CLI_JS).toBe('C:\\app\\out\\cli\\index.js')
+    expect(vars.PITWALL_CLI_DIR).toBe(t.paths.cliBinDir)
   })
 
-  test.skipIf(WINDOWS)('with a CLI key, the session env has the command variables and a token only that session can use', async () => {
+  test('with a CLI key, the session env has the command variables and a token only that session can use', async () => {
     const { sp } = await addRepo()
     const key = Buffer.alloc(32, 7)
     deps = { ...deps, cliKey: key, cliJs: '/app/out/cli/index.js' }
@@ -603,7 +610,6 @@ describe('Codex sessions on Windows', () => {
   test("Codex runs the PowerShell hook through cmd.exe: its hook command is the session's PITWALL_CODEX_HOOK", async () => {
     const s: Session = { ...(await folderSession()), agent: 'codex', claudeSessionId: '' }
     await writeSessionFiles(s, win())
-    const dir = sessionDir(t.paths, s.id)
     const env = JSON.parse(await read(s, 'env.json')) as Record<string, string>
     expect(env.PITWALL_AGENT).toBe('codex')
     expect(env.PITWALL_CODEX_HOOK).toBe(
@@ -612,8 +618,8 @@ describe('Codex sessions on Windows', () => {
     const hooks = await read(s, 'codex-hooks.toml')
     expect(hooks).toContain('SessionStart=[{hooks=[{type="command",command="%PITWALL_CODEX_HOOK%",timeout=10}]}]')
     expect(hooks.length).toBeLessThan(3000) // with cmd.exe's escaping, far below its 8191 characters
-    // No `pitwall` command on Windows: nothing to tell Codex about it.
-    expect(await has(join(dir, 'codex-note.toml'))).toBe(false)
+    // The `pitwall` command, with Windows' word on prompts in PowerShell and cmd.
+    expect(await read(s, 'codex-note.toml')).toBe(JSON.stringify(AGENT_NOTE_WINDOWS) + '\n')
   })
 
   test('a path cmd.exe would read a variable in (a %): no hooks, rather than hooks that misfire', async () => {

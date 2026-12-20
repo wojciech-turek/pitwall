@@ -71,16 +71,14 @@ export default function SettingsDialog(): React.JSX.Element | null {
             </span>
           </div>
         </div>
-        {platform() !== 'win32' && (
-          <div className="settings-updates">
-            <label className="check-row">
-              <input type="checkbox" data-testid="setting-agent-cli" checked={agentCli}
-                onChange={(e) => setAgentCli(e.target.checked)} />
-              Let agents start sessions with the pitwall command
-            </label>
-            <p className="settings-note">Agents are told they can run <code>pitwall new</code> to hand work to a parallel session, which appears in the sidebar. Applies the next time a session's agent starts.</p>
-          </div>
-        )}
+        <div className="settings-updates">
+          <label className="check-row">
+            <input type="checkbox" data-testid="setting-agent-cli" checked={agentCli}
+              onChange={(e) => setAgentCli(e.target.checked)} />
+            Let agents start sessions with the pitwall command
+          </label>
+          <p className="settings-note">Agents are told they can run <code>pitwall new</code> to hand work to a parallel session, which appears in the sidebar. Applies the next time a session's agent starts.</p>
+        </div>
         {info && (
           <p className="muted-text help" data-testid="settings-version" style={{ marginTop: 12 }}>
             Pitwall {info.version}{info.dev ? ' (dev build)' : ''}

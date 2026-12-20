@@ -64,10 +64,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      # What only Windows can prove (the PowerShell hook and status line, cmd.exe, taskkill), on its own first.
+      # What only Windows can prove (the PowerShell hook and status line, cmd.exe, taskkill; the `pitwall` command over
+      # a named pipe, from cmd, PowerShell and Git Bash), on its own first.
       - name: Windows-only unit tests
         if: ${{ !cancelled() }}
-        run: pnpm exec vitest run tests/main/windows-scripts.test.ts tests/main/windows-only.test.ts
+        run: pnpm exec vitest run tests/main/windows-scripts.test.ts tests/main/windows-only.test.ts tests/main/cli-wrapper.test.ts tests/main/cli-server.test.ts
       # Everything else (vitest.config.ts leaves out the suites that need tmux, sh or ps).
       - name: Unit tests
         if: ${{ !cancelled() }}
@@ -135,7 +136,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - run: pnpm install --frozen-lockfile
       - name: Windows-only unit tests
-        run: pnpm exec vitest run tests/main/windows-scripts.test.ts tests/main/windows-only.test.ts
+        run: pnpm exec vitest run tests/main/windows-scripts.test.ts tests/main/windows-only.test.ts tests/main/cli-wrapper.test.ts tests/main/cli-server.test.ts
       - name: Unit tests
         if: ${{ !cancelled() }}
         run: pnpm test

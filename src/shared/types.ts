@@ -84,7 +84,7 @@ export interface AppSettings {
   monoFont: string; monoFontSize: number
   /** Look for newer releases on GitHub, about once a day. */
   checkForUpdates: boolean
-  /** Tell agents about the `pitwall` command (so they start helper sessions with it). Not offered on Windows. */
+  /** Tell agents about the `pitwall` command (so they start helper sessions with it). */
   agentCli: boolean
   /** Claude accounts added in Pitwall (the default one is never listed here). */
   claudeAccounts?: ClaudeAccount[]
