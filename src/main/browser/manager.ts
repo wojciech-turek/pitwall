@@ -167,6 +167,8 @@ export class BrowserManager {
       webPreferences: { partition: sb.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, disableDialogs: true, spellcheck: false }
     })
     const page = this.adopt(sb, view, select)
+    // A view that has loaded nothing has no page for the debugger to talk to (Page.enable never answers).
+    await view.webContents.loadURL('about:blank').catch(() => undefined)
     await page.init()
     return page
   }

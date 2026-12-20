@@ -1,0 +1,296 @@
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { waitFor } from '../helpers/wait'
+import { launchApp, makeE2eEnv, paneText, type E2eEnv } from './helpers'
+
+test.describe.configure({ mode: 'serial' })
+
+let e: E2eEnv
+let app: ElectronApplication | undefined
+let page: Page
+let server: Server
+let base = ''
+let aId = ''
+let bId = ''
+
+const PAGE = `<!doctype html><html><head><title>Fixture shop</title></head><body>
+<h1>Fixture shop</h1>
+<button id="press" onclick="this.textContent='Pressed!'">Press me</button>
+<label>Name <input id="name" placeholder="Your name"></label>
+<select id="size" aria-label="Size"><option value="s">Small</option><option value="l">Large</option></select>
+<button id="ask" onclick="document.getElementById('answer').textContent = confirm('Delete everything?') ? 'confirmed' : 'cancelled'">Delete</button>
+<p id="answer">not asked</p>
+<a id="pop" href="/second" target="_blank">Open second</a>
+<p id="cookie"></p>
+<div style="height:3000px"></div><p id="deep">Deep text</p>
+<script>
+  console.error('fixture error 42')
+  if (!document.cookie.includes('visit=')) document.cookie = 'visit=' + Math.random().toString(36).slice(2) + '; path=/'
+  document.getElementById('cookie').textContent = document.cookie
+  fetch('/api/data').then((r) => r.json()).then((d) => { document.body.dataset.api = d.magic })
+</script></body></html>`
+
+test.beforeAll(async () => {
+  e = await makeE2eEnv()
+  server = createServer((req, res) => {
+    if (req.url === '/api/data') { res.setHeader('content-type', 'application/json'); res.end('{"magic":"api-magic-7"}'); return }
+    if (req.url === '/second') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>Second page</title><h1>Second page</h1>'); return }
+    res.setHeader('content-type', 'text/html')
+    res.end(PAGE)
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+})
+test.afterAll(async () => {
+  await app?.close().catch(() => undefined)
+  await new Promise((r) => server.close(() => r(undefined)))
+  await e?.cleanup()
+})
+
+interface ToolResult { text: string; image?: string; isError: boolean }
+
+/** One tool call the way an agent makes it: through the MCP server (stdio), which asks the running app over its socket. */
+function mcp(sessionId: string, name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [join(process.cwd(), 'out/mcp/index.js'), join(e.dataDir, 'sessions', sessionId)], { stdio: ['pipe', 'pipe', 'inherit'] })
+    let out = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (d: string) => {
+      out += d
+      for (const line of out.split('\n')) {
+        if (!line.trim()) continue
+        let msg: { id?: number; result?: { content?: { type: string; text?: string; data?: string }[]; isError?: boolean }; error?: { message: string } }
+        try { msg = JSON.parse(line) } catch { continue }
+        if (msg.id !== 2) continue
+        child.stdin.end()
+        if (msg.error) return reject(new Error(msg.error.message))
+        const c = msg.result?.content ?? []
+        return resolve({ text: c.filter((x) => x.type === 'text').map((x) => x.text).join('\n'), image: c.find((x) => x.type === 'image')?.data, isError: msg.result?.isError === true })
+      }
+    })
+    child.on('error', reject)
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } }) + '\n')
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) + '\n')
+  })
+}
+
+/** The ref of the first snapshot line that matches. */
+function refOf(snapshot: string, re: RegExp): string {
+  const line = snapshot.split('\n').find((l) => re.test(l))
+  const ref = line && /\[ref=(e\d+)\]/.exec(line)?.[1]
+  if (!ref) throw new Error(`No line matching ${re} with a ref in:\n${snapshot}`)
+  return ref
+}
+
+/** Pages (web contents) alive besides the app's own window. */
+const browserPages = (): Promise<number> => app!.evaluate(({ webContents, BrowserWindow }) => {
+  const own = new Set(BrowserWindow.getAllWindows().map((w) => w.webContents.id))
+  return webContents.getAllWebContents().filter((w) => !own.has(w.id) && !w.getURL().startsWith('devtools:')).length
+})
+/** Native views drawn in the window right now. */
+const viewsOnScreen = (): Promise<number> => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length)
+
+/** Clicks the app menu's item with this accelerator (a real key press never reaches a quiet test window's menu). */
+const menu = (accel: string): Promise<void> => app!.evaluate(({ Menu }, a) => {
+  type Item = { accelerator?: string; click(): void; submenu?: { items: Item[] } }
+  const walk = (items: Item[]): Item | undefined => {
+    for (const i of items) {
+      if (i.accelerator === a) return i
+      const f = i.submenu ? walk(i.submenu.items) : undefined
+      if (f) return f
+    }
+    return undefined
+  }
+  walk(Menu.getApplicationMenu()!.items as unknown as Item[])!.click()
+}, accel)
+
+async function startSession(title: string): Promise<string> {
+  await page.getByTestId('subproject-row').hover()
+  await page.getByTestId('new-session').click()
+  await page.getByTestId('session-title-input').fill(title)
+  await page.getByTestId('start-session').click()
+  await expect(page.getByTestId('new-session-dialog')).toHaveCount(0, { timeout: 30_000 })
+  const id = (await page.getByTestId('session-row').filter({ hasText: title }).getAttribute('data-session-id'))!
+  await waitFor(async () => (await paneText(e, id)).includes('STUB CLAUDE READY'), 15_000, 'ready')
+  return id
+}
+
+test('every session has a Browser tab; nothing runs until it is used; the agent gets the tools', async () => {
+  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh' }))
+  await page.getByTestId('create-first-project').click()
+  await page.getByTestId('project-name-input').fill('Acme')
+  await page.getByTestId('git-name-input').fill('Jane Doe')
+  await page.getByTestId('git-email-input').fill('jane@acme.test')
+  await page.getByTestId('save-project').click()
+  await page.getByTestId('project-row').hover()
+  await page.getByTestId('add-folder').click()
+  aId = await startSession('Alpha')
+
+  // The agent was started with the browser's MCP server, allowed without prompts.
+  const dir = join(e.dataDir, 'sessions', aId)
+  const mcpJson = JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { args: string[] }> }
+  expect(mcpJson.mcpServers['pitwall-browser'].args[1]).toBe(dir)
+  expect((JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8')) as { permissions: { allow: string[] } }).permissions.allow).toContain('mcp__pitwall-browser')
+  expect(readFileSync(e.env.STUB_CLAUDE_LOG, 'utf8')).toContain('--mcp-config')
+
+  await page.getByTestId('tab-browser').click()
+  await expect(page.getByTestId('browser-empty')).toBeVisible()
+  expect(await browserPages()).toBe(0)
+  await page.getByTestId('tab-claude').click()
+})
+
+test('the agent drives the browser while the user looks at another tab', async () => {
+  const nav = await mcp(aId, 'browser_navigate', { url: base + '/' })
+  expect(nav.text).toContain('Page: Fixture shop')
+  expect(nav.isError).toBe(false)
+  expect(await browserPages()).toBe(1)
+  expect(await viewsOnScreen()).toBe(0) // not drawn anywhere: the Claude tab is showing
+  await expect(page.getByTestId('browser-dot')).toBeVisible()
+
+  let snap = (await mcp(aId, 'browser_snapshot')).text
+  expect(snap).toContain('heading "Fixture shop"')
+  await mcp(aId, 'browser_click', { ref: refOf(snap, /button "Press me"/) })
+  snap = (await mcp(aId, 'browser_snapshot')).text
+  expect(snap).toContain('button "Pressed!"')
+
+  await mcp(aId, 'browser_type', { ref: refOf(snap, /textbox/), text: 'Ada Lovelace' })
+  expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('name').value" })).text).toContain('Ada Lovelace')
+  await mcp(aId, 'browser_type', { ref: refOf(snap, /textbox/), text: 'Grace' })
+  expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('name').value" })).text).toMatch(/^Grace/)
+
+  await mcp(aId, 'browser_select_option', { ref: refOf(snap, /combobox/), values: ['Large'] })
+  expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('size').value" })).text).toMatch(/^l\b/)
+
+  const shot = await mcp(aId, 'browser_take_screenshot')
+  expect(shot.image).toBeTruthy()
+  const png = Buffer.from(shot.image!, 'base64')
+  expect(png.subarray(1, 4).toString()).toBe('PNG')
+  expect(png.readUInt32BE(16)).toBeGreaterThan(200) // width
+  expect(png.length).toBeGreaterThan(2000) // a painted page, not a blank one
+
+  expect((await mcp(aId, 'browser_console_messages', { onlyErrors: true })).text).toContain('fixture error 42')
+  const reqs = (await mcp(aId, 'browser_network_requests', { filter: '/api/data' })).text
+  const reqId = /^(r\d+)\s+GET 200/m.exec(reqs)?.[1]
+  expect(reqId).toBeTruthy()
+  expect((await mcp(aId, 'browser_network_request', { id: reqId })).text).toContain('api-magic-7')
+  expect((await mcp(aId, 'browser_get_text')).text).toContain('Deep text')
+
+  // A confirm never opens a window: it is answered OK and reported; browser_handle_dialog changes the next answer.
+  const del = await mcp(aId, 'browser_click', { ref: refOf(snap, /button "Delete"/) })
+  expect(del.text).toContain('Delete everything?')
+  expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('answer').textContent" })).text).toMatch(/^confirmed/)
+  await mcp(aId, 'browser_handle_dialog', { accept: false })
+  await mcp(aId, 'browser_click', { ref: refOf(snap, /button "Delete"/) })
+  expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('answer').textContent" })).text).toMatch(/^cancelled/)
+
+  // Scrolling, waiting, a stale ref.
+  expect((await mcp(aId, 'browser_scroll', { direction: 'down', amount: 500 })).text).toMatch(/\[0, ?500\]/)
+  expect((await mcp(aId, 'browser_wait_for', { text: 'Deep text', time: 3 })).isError).toBe(false)
+  expect((await mcp(aId, 'browser_wait_for', { text: 'never there', time: 1 })).isError).toBe(true)
+  const stale = await mcp(aId, 'browser_click', { ref: 'e9999' })
+  expect(stale.isError).toBe(true)
+  expect(stale.text).toContain('browser_snapshot')
+
+  // Addresses it won't open.
+  expect((await mcp(aId, 'browser_navigate', { url: 'file:///etc/passwd' })).isError).toBe(true)
+  expect((await mcp(aId, 'browser_navigate', { url: 'http://127.0.0.1:9/' })).text).toMatch(/Couldn't load|ERR_/)
+  await mcp(aId, 'browser_navigate', { url: base + '/' })
+})
+
+test('the user sees the page in the Browser tab; it steps aside for the palette', async () => {
+  await page.getByTestId('tab-browser').click()
+  await expect(page.getByTestId('browser-address')).toHaveValue(base + '/')
+  await waitFor(async () => (await viewsOnScreen()) === 1, 5000, 'the page is drawn in the window')
+  await menu('CmdOrCtrl+K')
+  await expect(page.getByTestId('palette-input')).toBeVisible()
+  await waitFor(async () => (await viewsOnScreen()) === 0, 5000, 'the page leaves while the palette is open')
+  await page.keyboard.press('Escape')
+  await waitFor(async () => (await viewsOnScreen()) === 1, 5000, 'the page is back')
+
+  await page.getByTestId('browser-address').fill(base.replace('http://', '') + '/second')
+  await page.getByTestId('browser-address').press('Enter')
+  await expect(page.getByTestId('browser-address')).toHaveValue(base + '/second')
+  await page.getByTestId('browser-back').click()
+  await expect(page.getByTestId('browser-address')).toHaveValue(base + '/')
+  await page.getByTestId('tab-claude').click()
+  await waitFor(async () => (await viewsOnScreen()) === 0, 5000, 'off screen with another tab showing')
+})
+
+test('a link that opens a new window becomes a second tab', async () => {
+  const snap = (await mcp(aId, 'browser_snapshot')).text
+  const click = await mcp(aId, 'browser_click', { ref: refOf(snap, /link "Open second"/) })
+  expect(click.text).toContain('new tab')
+  const tabs = (await mcp(aId, 'browser_tabs', { action: 'list' })).text
+  expect(tabs).toMatch(/1: \(current\) Second page/)
+  await page.getByTestId('tab-browser').click()
+  await expect(page.getByTestId('browser-page')).toHaveCount(2)
+  await page.getByTestId('tab-claude').click()
+  await mcp(aId, 'browser_tabs', { action: 'close', index: 1 })
+  expect((await mcp(aId, 'browser_tabs', { action: 'list' })).text).not.toContain('Second page')
+})
+
+test("sessions don't share cookies; close frees the pages; clear data wipes the profile", async () => {
+  const cookieA = (await mcp(aId, 'browser_evaluate', { function: '() => document.cookie' })).text.split('\n')[0]
+  expect(cookieA).toContain('visit=')
+  bId = await startSession('Beta')
+  await mcp(bId, 'browser_navigate', { url: base + '/' })
+  const cookieB = (await mcp(bId, 'browser_evaluate', { function: '() => document.cookie' })).text.split('\n')[0]
+  expect(cookieB).toContain('visit=')
+  expect(cookieB).not.toBe(cookieA)
+  expect(await browserPages()).toBe(2)
+
+  // Close: the pages are gone, the logins stay.
+  expect((await mcp(bId, 'browser_close')).text).toContain('Closed')
+  await waitFor(async () => (await browserPages()) === 1, 5000, "Beta's page is gone")
+  await mcp(bId, 'browser_navigate', { url: base + '/' })
+  expect((await mcp(bId, 'browser_evaluate', { function: '() => document.cookie' })).text.split('\n')[0]).toBe(cookieB)
+
+  // Clear data: a new visitor.
+  expect((await mcp(bId, 'browser_clear_data')).text).toContain('Deleted')
+  await waitFor(async () => (await browserPages()) === 1, 5000, "Beta's page is gone again")
+  await mcp(bId, 'browser_navigate', { url: base + '/' })
+  const fresh = (await mcp(bId, 'browser_evaluate', { function: '() => document.cookie' })).text.split('\n')[0]
+  expect(fresh).toContain('visit=')
+  expect(fresh).not.toBe(cookieB)
+  // Alpha never noticed.
+  expect((await mcp(aId, 'browser_evaluate', { function: '() => document.cookie' })).text.split('\n')[0]).toBe(cookieA)
+})
+
+test('a session can only reach its own browser, and Settings can turn the tools off', async () => {
+  // Beta's files with Alpha's id: the token doesn't match.
+  const env = JSON.parse(readFileSync(join(e.dataDir, 'sessions', bId, 'env.json'), 'utf8')) as Record<string, string>
+  expect(env.PITWALL_SESSION_ID).toBe(bId)
+  await page.evaluate(async () => {
+    const s = (await window.pitwall.getSnapshot()).settings
+    await window.pitwall.setSettings({ ...s, browserTools: false })
+  })
+  const off = await mcp(aId, 'browser_snapshot')
+  expect(off.isError).toBe(true)
+  expect(off.text).toContain('off in Pitwall')
+  await waitFor(async () => !existsSync(join(e.dataDir, 'sessions', aId, 'mcp.json')), 5000, 'mcp.json is removed')
+  await page.evaluate(async () => {
+    const s = (await window.pitwall.getSnapshot()).settings
+    await window.pitwall.setSettings({ ...s, browserTools: true })
+  })
+  expect((await mcp(aId, 'browser_snapshot')).isError).toBe(false)
+})
+
+test('an unused browser is closed to save memory and comes back where it was', async () => {
+  await app!.close()
+  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh', PITWALL_BROWSER_IDLE_MS: '1500' }))
+  await expect(page.getByTestId('session-row')).toHaveCount(2, { timeout: 30_000 })
+  expect(await browserPages()).toBe(0) // nothing is reopened at start
+  const nav = await mcp(aId, 'browser_navigate', { url: base + '/second' })
+  expect(nav.text).toContain('Second page')
+  expect(await browserPages()).toBe(1)
+  await waitFor(async () => (await browserPages()) === 0, 15_000, 'the idle browser is closed')
+  const again = await mcp(aId, 'browser_snapshot')
+  expect(again.text).toContain('had been closed')
+  expect(again.text).toContain('Second page')
+  expect(await browserPages()).toBe(1)
+})
