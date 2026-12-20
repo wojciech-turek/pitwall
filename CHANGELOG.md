@@ -2,6 +2,16 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [Unreleased]
+
+### Added
+
+- **The `pitwall` command on Windows.** Agents in a Windows session can now start helper sessions too: `pitwall new`, `list`, `status`, `wait` and `send` work in Claude and Codex sessions and in the Shell tab, as on macOS.
+  - It works from Git Bash (where Claude Code runs its commands), PowerShell and cmd.
+  - In PowerShell and cmd the command is a batch file, so a first prompt with line breaks, quotes or characters like `&`, `|` and `%` should go in a file: `pitwall new "<title>" --prompt-file <path>`. Agents are told this. Git Bash has no such limit.
+  - Sessions that were already running pick it up the next time their agent starts (exit it and press Enter, or restart Pitwall after the update).
+  - **Let agents start sessions with the pitwall command** in Settings turns it off, as on macOS.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

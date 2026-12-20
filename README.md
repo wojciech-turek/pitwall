@@ -53,7 +53,7 @@ Like a pit wall in a race, you watch every car at once and only radio in when on
 - **Projects → folders → sessions.** A project (for example "Work" or "Personal") groups the folders and repos that share one git identity. Add folders with the folder picker. Each folder can run any number of sessions, and you can give each session a title.
 - **Real Claude Code in a real terminal.** The Claude tab is the actual `claude` CLI, with all your settings, plugins and skills. A Shell tab per session has the same identity and folder.
 - **Live status** from Claude Code hooks: working, needs you (permission prompts, questions), unread replies and errors. Hovering a session shows its last reply. **Mark as unread** keeps a session waiting for you, and **Mute notifications** quiets a whole project (its status still shows in the sidebar). A session's subagents hang under it, collapsible, with what each is doing.
-- **Agents starting agents.** Inside a session, Claude can run `pitwall new` to hand work to a helper. The helper gets its own branch and worktree and hangs under the session in the sidebar, and while the session that started it is still open, it only tells you when it needs you. `pitwall wait` prints the helper's full reply. Turn it off in Settings. macOS only.
+- **Agents starting agents.** Inside a session, Claude can run `pitwall new` to hand work to a helper. The helper gets its own branch and worktree and hangs under the session in the sidebar, and while the session that started it is still open, it only tells you when it needs you. `pitwall wait` prints the helper's full reply. Turn it off in Settings. On Windows too, from Git Bash, PowerShell and cmd (see [What's different on Windows](#whats-different-on-windows)).
 - **Codex as a second agent.** New session lets you choose **Claude Code** or **Codex** (OpenAI's Codex CLI), when `codex` is installed; Claude is chosen each time the dialog opens.
   - A Codex session works like a Claude one: worktree, identity, live status, notifications, the last reply on hover, subagent rows, resuming, Bypass permissions and `pitwall new`.
   - Its tab and header say **Codex**.
@@ -130,6 +130,7 @@ To update, download the new installer, quit Pitwall and run it (SmartScreen asks
 - **Updating stops running agents.** The host runs from the installed Pitwall, which an update replaces. Your sessions stay, and each agent resumes its conversation when you reopen Pitwall.
 - **Status hooks run in PowerShell.** Every hook starts Windows PowerShell, which takes about half a second. Claude waits for the hooks around each tool call, so tools feel a little slower than on a Mac.
 - **If PowerShell scripts can't run** (most often a Group Policy that forces an execution policy, common on managed PCs; also a scanner that makes them time out), Claude still works, but the session's status and usage don't update, and its header says so and why. `%APPDATA%\pitwall\host.log` has what PowerShell said.
+- **The `pitwall` command is a batch file in PowerShell and cmd** (`pitwall.cmd`; Git Bash, where Claude Code runs its commands, has its own script and no such limit). `cmd.exe` reads a batch file's arguments again, so there a first prompt with line breaks, quotes or characters like `&`, `|` and `%` goes in a file: `pitwall new "<title>" --prompt-file <path>`. Agents are told this.
 - **Teardown commands run in `cmd.exe`**, so write them for cmd (`docker compose down` works the same).
 - **A file in use in a worktree** (an editor's terminal there, an Explorer window) can keep Windows from deleting the folder when you archive. Archiving still finishes and tells you which folder to delete later.
 - **Notifications and the taskbar:** Windows notifications, a red count on the taskbar button and a flashing button when a session needs you, instead of the Dock badge.
@@ -138,7 +139,7 @@ To update, download the new installer, quit Pitwall and run it (SmartScreen asks
 ### Where things live on Windows
 
 - **The app:** `%LOCALAPPDATA%\Programs\pitwall`
-- **App data:** `%APPDATA%\pitwall`: state, session logs, helper scripts, and the host's log (`host.log`)
+- **App data:** `%APPDATA%\pitwall`: state, session logs, helper scripts, the `pitwall` command (`cli-bin`, first on a session's PATH), and the host's log (`host.log`)
 - **Worktrees:** `%USERPROFILE%\pitwall\worktrees\<folder>\<session>`
 - **The host:** a background `Pitwall.exe` process. It stops by itself 10 minutes after its last session ends.
 - **Dev builds** use `pitwall-dev` for the data and worktrees, and their own host.

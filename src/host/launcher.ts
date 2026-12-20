@@ -18,6 +18,7 @@
  *   Claude's is, and Codex starts without Pitwall's hooks when it doesn't run;
  * - a first prompt (initial-prompt.txt: the handoff when a session switches agent) goes to the agent once, whether it
  *   starts a conversation or resumes one, and is kept for the next start if the agent never began;
+ * - the `pitwall` command's folder (PITWALL_CLI_DIR) goes first on PATH, for the agent and the Shell tab;
  * - when Claude exits: "Press Enter to resume.", and Enter relaunches it. End of input (Ctrl+D) or Ctrl+C at that
  *   prompt ends the terminal, as they end the script's `read`.
  * Beyond the script: what it prints that matters (signed out of GitHub, setup failed, couldn't resume) is also logged
@@ -585,6 +586,19 @@ export class Launcher {
    * token variables never stand in for the project's account (gh prefers them, even for `gh auth token`).
    */
   private async launchEnv(): Promise<Record<string, string>> {
+    return this.withCommand(await this.identityEnv())
+  }
+
+  /** The `pitwall` command's folder first on PATH, as the scripts put it (a fresh environment per launch: it never stacks). */
+  private withCommand(env: Record<string, string>): Record<string, string> {
+    const { platform } = this.o
+    const dir = envValue(env, 'PITWALL_CLI_DIR', platform)
+    if (!dir) return env
+    const path = envValue(env, 'PATH', platform)
+    return mergeEnv(env, { PATH: path ? `${dir}${platform === 'win32' ? ';' : ':'}${path}` : dir }, platform)
+  }
+
+  private async identityEnv(): Promise<Record<string, string>> {
     const { platform } = this.o
     const session = this.readSessionEnv()
     const account = session.PITWALL_GH_ACCOUNT

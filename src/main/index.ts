@@ -242,14 +242,12 @@ async function bootstrap(): Promise<void> {
   const launcher = launcherChoice(process.env)
   // Searches every session's conversation (⌘K) and a folder's (Continue a conversation).
   const history = new SessionHistory(() => historySources(mgr.snapshot(), home, env))
-  // The `pitwall` command (not on Windows: no unix sockets): its key signs each session's token, so load it first.
+  // The `pitwall` command: its key signs each session's token, so load it first.
   let cliKey: Buffer | undefined
-  if (!WINDOWS) {
-    try {
-      cliKey = await loadCliKey(paths.cliKey)
-    } catch (e) {
-      console.error('pitwall command key unavailable:', e)
-    }
+  try {
+    cliKey = await loadCliKey(paths.cliKey)
+  } catch (e) {
+    console.error('pitwall command key unavailable:', e)
   }
   const cliJs = join(import.meta.dirname, '../cli/index.js')
   // The built-in browser's MCP server, which a session's agent starts (it reaches the browser over the same socket).
@@ -283,7 +281,7 @@ async function bootstrap(): Promise<void> {
   void browsers.sweep()
   const offBrowserSessions = mgr.onSnapshot((snap) => browsers.sessionsChanged(new Set(snap.sessions.map((s) => s.id))))
   disposeBrowser = () => { offBrowserSessions(); browsers.dispose(); browser = null }
-  // The `pitwall` command's socket: sessions ask Pitwall to start and watch helper sessions. Not on Windows (no unix sockets).
+  // The `pitwall` command's socket (a named pipe on Windows): sessions ask Pitwall to start and watch helper sessions.
   if (cliKey) {
     try {
       const cli = new CliServer({ key: cliKey, socketPath: cliSocketPath(paths.dataDir), manager: mgr, browser: browsers })
