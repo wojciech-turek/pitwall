@@ -18,7 +18,7 @@ function parseState(text: string): PersistedState {
     subProjects: Array.isArray(raw.subProjects) ? raw.subProjects : [],
     sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
     // A state file from before the update check has no checkForUpdates: checking is on.
-    settings: { ...settings, checkForUpdates: settings.checkForUpdates !== false, agentCli: settings.agentCli !== false }
+    settings: { ...settings, checkForUpdates: settings.checkForUpdates !== false, agentCli: settings.agentCli !== false, browserTools: settings.browserTools !== false }
   }
 }
 
@@ -33,7 +33,8 @@ export function settingsFrom(input: unknown, current: AppSettings): AppSettings 
   const monoFontSize = Number.isFinite(size) ? Math.min(32, Math.max(8, Math.round(size))) : DEFAULT_SETTINGS.monoFontSize
   const checkForUpdates = typeof s.checkForUpdates === 'boolean' ? s.checkForUpdates : current.checkForUpdates !== false
   const agentCli = typeof s.agentCli === 'boolean' ? s.agentCli : current.agentCli !== false
-  const out: AppSettings = { monoFont, monoFontSize, checkForUpdates, agentCli }
+  const browserTools = typeof s.browserTools === 'boolean' ? s.browserTools : current.browserTools !== false
+  const out: AppSettings = { monoFont, monoFontSize, checkForUpdates, agentCli, browserTools }
   // Accounts are added, removed and switched by the app itself, never saved from the Settings dialog.
   if (current.claudeAccounts) out.claudeAccounts = current.claudeAccounts
   if (current.claudeAccounts?.some((a) => a.id === current.activeAccount)) out.activeAccount = current.activeAccount

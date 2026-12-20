@@ -17,6 +17,7 @@ import { ServerWatcher } from './server-watch'
 import { registerIpc } from './ipc'
 import { electronNotifier } from './notifier'
 import { cliSocketPath, loadCliKey } from './cli/auth'
+import { BrowserManager } from './browser/manager'
 import { CliServer } from './cli/server'
 import { eventsFile, resolvePaths, sessionDir } from './paths'
 import { appUserModelId } from './platform'
@@ -82,6 +83,8 @@ let disposeMover: (() => void) | null = null
 let disposeSystemStats: (() => void) | null = null
 let disposeUpdates: (() => void) | null = null
 let disposeCli: (() => void) | null = null
+let browser: BrowserManager | null = null
+let disposeBrowser: (() => void) | null = null
 let refreshBadge: (() => void) | null = null
 
 const send = (channel: string, ...args: unknown[]): void => {
@@ -151,6 +154,7 @@ function createWindow(): void {
     if (win === w) win = null
     // The renderer is gone; its terminals are detached (tmux sessions keep running) and nothing is being viewed.
     bridge?.closeAll()
+    browser?.hideAll() // its pages live on (the agent may be using them), drawn nowhere
     visibleIds = []
     manager?.setViewing([], false)
   })
@@ -248,13 +252,41 @@ async function bootstrap(): Promise<void> {
     }
   }
   const cliJs = join(import.meta.dirname, '../cli/index.js')
-  const mgr = new SessionManager({ store, paths, git, backend, exec, env, home, mutex, notifier, launcher, history, ports: new PortAllocator(), cliKey, cliJs })
+  // The built-in browser's MCP server, which a session's agent starts (it reaches the browser over the same socket).
+  const mcpJs = join(import.meta.dirname, '../mcp/index.js')
+  const mgr = new SessionManager({ store, paths, git, backend, exec, env, home, mutex, notifier, launcher, history, ports: new PortAllocator(), cliKey, cliJs, mcpJs })
   manager = mgr
   await mgr.init()
+  // Every session's built-in browser: nothing exists until a Browser tab is used or an agent calls a browser tool.
+  const idleMs = Number(process.env.PITWALL_BROWSER_IDLE_MS)
+  const browsers = new BrowserManager({
+    window: () => win,
+    session: (id) => {
+      const s = store.state.sessions.find((x) => x.id === id && x.archivedAt === undefined)
+      return s ? { cwd: s.cwd, worktreePath: s.worktreePath } : undefined
+    },
+    devUrl: (id) => {
+      const server = mgr.snapshot().sessions.find((x) => x.id === id)?.server
+      return server?.running && server.ports[0] !== undefined ? `http://localhost:${server.ports[0]}` : undefined
+    },
+    // A profile goes when its session is unknown, or was archived over 30 days ago (a resumed session keeps its logins).
+    profileExpired: (id) => {
+      const s = store.state.sessions.find((x) => x.id === id)
+      return !s || (s.archivedAt !== undefined && Date.now() - s.archivedAt > 30 * 24 * 3600_000)
+    },
+    dataDir: paths.dataDir,
+    send: (id, state) => send(IPC.browserState, id, state),
+    toolsEnabled: () => store.state.settings.browserTools !== false,
+    ...(Number.isInteger(idleMs) && idleMs >= 100 ? { idleMs } : {})
+  })
+  browser = browsers
+  void browsers.sweep()
+  const offBrowserSessions = mgr.onSnapshot((snap) => browsers.sessionsChanged(new Set(snap.sessions.map((s) => s.id))))
+  disposeBrowser = () => { offBrowserSessions(); browsers.dispose(); browser = null }
   // The `pitwall` command's socket: sessions ask Pitwall to start and watch helper sessions. Not on Windows (no unix sockets).
   if (cliKey) {
     try {
-      const cli = new CliServer({ key: cliKey, socketPath: cliSocketPath(paths.dataDir), manager: mgr })
+      const cli = new CliServer({ key: cliKey, socketPath: cliSocketPath(paths.dataDir), manager: mgr, browser: browsers })
       await cli.start()
       disposeCli = () => { void cli.stop() }
     } catch (e) {
@@ -372,6 +404,7 @@ async function bootstrap(): Promise<void> {
   disposeMover = () => { mover.stop(); switcher.stop() }
   disposeIpc = registerIpc({
     manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts: allAccounts, codexUsage: codexAccounts, mover, switcher, systemStats, updates, pr, continueAt, send, dev: DEV,
+    browser: browsers,
     launcher,
     onViewing: (ids) => {
       visibleIds = ids
@@ -433,6 +466,8 @@ if (!isPrimaryInstance) {
     disposeUpdates = null
     disposeCli?.()
     disposeCli = null
+    disposeBrowser?.()
+    disposeBrowser = null
     manager?.dispose()
   })
 

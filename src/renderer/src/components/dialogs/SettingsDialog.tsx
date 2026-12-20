@@ -17,6 +17,7 @@ export default function SettingsDialog(): React.JSX.Element | null {
   const [size, setSize] = useState(String(snap?.settings.monoFontSize ?? 13))
   const [checkUpdates, setCheckUpdates] = useState(snap?.settings.checkForUpdates !== false)
   const [agentCli, setAgentCli] = useState(snap?.settings.agentCli !== false)
+  const [browserTools, setBrowserTools] = useState(snap?.settings.browserTools !== false)
   const [checking, setChecking] = useState(false)
   const [checkResult, setCheckResult] = useState('')
   if (!snap) return null
@@ -27,7 +28,8 @@ export default function SettingsDialog(): React.JSX.Element | null {
         monoFont: font.trim() || snap.settings.monoFont,
         monoFontSize: Number.isFinite(n) && n > 0 ? n : snap.settings.monoFontSize,
         checkForUpdates: checkUpdates,
-        agentCli
+        agentCli,
+        browserTools
       })
       closeDialog()
     } catch (e) {
@@ -81,6 +83,14 @@ export default function SettingsDialog(): React.JSX.Element | null {
             <p className="settings-note">Agents are told they can run <code>pitwall new</code> to hand work to a parallel session, which appears in the sidebar. Applies the next time a session's agent starts.</p>
           </div>
         )}
+        <div className="settings-updates">
+          <label className="check-row">
+            <input type="checkbox" data-testid="setting-browser-tools" checked={browserTools}
+              onChange={(e) => setBrowserTools(e.target.checked)} />
+            Let agents use the built-in browser
+          </label>
+          <p className="settings-note">Each session's agent gets tools to open, read and click through pages in its Browser tab (its own cookies and logins, nothing to install). Off: the tab is yours alone. Applies the next time a session's agent starts.</p>
+        </div>
         {info && (
           <p className="muted-text help" data-testid="settings-version" style={{ marginTop: 12 }}>
             Pitwall {info.version}{info.dev ? ' (dev build)' : ''}

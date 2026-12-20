@@ -19,7 +19,9 @@ export default defineConfig({
       rolldownOptions: {
         input: { 'main/index': resolve('src/main/index.ts'), 'host/index': resolve('src/host/index.ts'),
           // The `pitwall` command's client (out/cli/index.js): imports only Node built-ins, run with ELECTRON_RUN_AS_NODE
-          'cli/index': resolve('src/cli/index.ts') },
+          'cli/index': resolve('src/cli/index.ts'),
+          // The built-in browser's MCP server (out/mcp/index.js): Node built-ins only too, started by a session's agent
+          'mcp/index': resolve('src/mcp/index.ts') },
         output: { chunkFileNames: 'main/chunks/[name].js' }
       }
     }

@@ -7,7 +7,7 @@ import type { Layout, Zone } from './layout'
 import type { PaletteMode } from './palette'
 import { platform } from '../platform'
 
-export type MainTab = { id: 'claude' } | { id: 'shell' } | { id: 'server' } | { id: string; kind: 'file' | 'diff'; path: string }
+export type MainTab = { id: 'claude' } | { id: 'shell' } | { id: 'browser' } | { id: 'server' } | { id: string; kind: 'file' | 'diff'; path: string }
 
 export type DialogState =
   | { type: 'project'; projectId?: string }
@@ -76,10 +76,13 @@ export interface UiState {
 /** The Server tab is shown for folders with a dev command, except on Windows. */
 export const showsServerTab = (devCommand: string | undefined): boolean => !!devCommand && platform() !== 'win32'
 
+/** Tabs every session has and can't close (the Server tab comes and goes with the folder's dev command). */
+export const isFixedTab = (id: string): id is 'claude' | 'shell' | 'browser' | 'server' => id === 'claude' || id === 'shell' || id === 'browser' || id === 'server'
+
 export function withServerTab(tabs: MainTab[], enabled: boolean): MainTab[] {
   const rest = tabs.filter((t) => t.id !== 'server')
   if (!enabled) return rest
-  const at = rest.findIndex((t) => t.id !== 'claude' && t.id !== 'shell')
+  const at = rest.findIndex((t) => !isFixedTab(t.id))
   const server: MainTab = { id: 'server' }
   return at < 0 ? [...rest, server] : [...rest.slice(0, at), server, ...rest.slice(at)]
 }
@@ -89,7 +92,7 @@ export function effectiveTab(active: string, shown: MainTab[]): string {
   return (shown.find((t) => t.id === active) ?? shown[0]).id
 }
 
-const defaultTabs = (): MainTab[] => [{ id: 'claude' }, { id: 'shell' }]
+const defaultTabs = (): MainTab[] => [{ id: 'claude' }, { id: 'shell' }, { id: 'browser' }]
 
 const LAYOUT_KEY = 'pitwall.layout.v1'
 
@@ -175,7 +178,7 @@ export const useUi = create<UiState>()((set, get) => ({
     }),
   closeTab: (sessionId, tabId) =>
     set((s) => {
-      if (tabId === 'claude' || tabId === 'shell' || tabId === 'server') return s
+      if (isFixedTab(tabId)) return s
       const cur = s.tabs[sessionId]
       const idx = cur?.findIndex((t) => t.id === tabId) ?? -1
       if (!cur || idx < 0) return s

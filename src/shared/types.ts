@@ -86,6 +86,8 @@ export interface AppSettings {
   checkForUpdates: boolean
   /** Tell agents about the `pitwall` command (so they start helper sessions with it). Not offered on Windows. */
   agentCli: boolean
+  /** Give agents the built-in browser's tools (the Browser tab stays for the user either way). Absent: on. */
+  browserTools?: boolean
   /** Claude accounts added in Pitwall (the default one is never listed here). */
   claudeAccounts?: ClaudeAccount[]
   /** The account new sessions start on; absent means the default one. */
@@ -99,7 +101,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   monoFont: '"SF Mono","JetBrains Mono",Menlo,monospace',
   monoFontSize: 13,
   checkForUpdates: true,
-  agentCli: true
+  agentCli: true,
+  browserTools: true
 }
 export interface PersistedState {
   version: 1; projects: Project[]; subProjects: SubProject[]; sessions: Session[]; settings: AppSettings

@@ -423,9 +423,11 @@ export class Launcher {
   private codexFlags(env: Record<string, string>, withHooks: boolean): string[] {
     const hooks = withHooks ? readIfAny(this.file('codex-hooks.toml')).trim() : ''
     const note = readIfAny(this.file('codex-note.toml')).trim()
+    const mcp = readIfAny(this.file('codex-mcp.toml')).trim()
     return [
       '--no-daemon', ...(hooks ? ['-c', `hooks=${hooks}`] : []), '-c', 'check_for_update_on_startup=false',
       ...(note ? ['-c', `developer_instructions=${note}`] : []),
+      ...(mcp ? ['-c', `mcp_servers.pitwall-browser=${mcp}`] : []),
       ...(env.PITWALL_BYPASS_PERMISSIONS ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
     ]
   }
@@ -453,7 +455,10 @@ export class Launcher {
     // A session started in bypass: Claude forgets the mode on --resume, so it's given at every start (as the script).
     // Its exact name only: on Windows a project variable spelled another way must not turn it on.
     const bypass = env.PITWALL_BYPASS_PERMISSIONS ? ['--permission-mode', 'bypassPermissions'] : []
-    const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : []), ...bypass]
+    // The built-in browser's tools (mcp.json is there unless they're off in Settings), as the script.
+    const mcp = this.file('mcp.json')
+    const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : []),
+      ...(existsSync(mcp) ? ['--mcp-config', mcp] : []), ...bypass]
     // After "--", so a prompt starting with a dash (a markdown bullet) is never read as an option.
     return this.run(this.claudeBin(env), [...args, ...flags, ...(prompt ? ['--', prompt] : [])], env)
   }

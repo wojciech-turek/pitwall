@@ -102,6 +102,9 @@ const api: PitwallApi = {
   getUpdateState: () => ipcRenderer.invoke(IPC.getUpdateState),
   checkForUpdates: () => ipcRenderer.invoke(IPC.checkForUpdates),
   onUpdateState: (cb) => subscribe(IPC.updateState, cb),
+  browser: (id, action) => ipcRenderer.invoke(IPC.browser, id, action),
+  getBrowserStates: () => ipcRenderer.invoke(IPC.getBrowserStates),
+  onBrowserState: (cb) => subscribe(IPC.browserState, cb),
   onMenuCommand: (cb) => subscribe(IPC.menuCommand, cb),
   pathForFile: (file) => {
     try {

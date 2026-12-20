@@ -2,6 +2,8 @@ import { dirname } from 'node:path'
 import { ipcMain, shell } from 'electron'
 import { IPC } from '@shared/api'
 import type { AgentKind, NewSessionInput, StartResult, TermKind } from '@shared/types'
+import type { BrowserAction } from '@shared/browser'
+import type { BrowserManager } from './browser/manager'
 import type { LauncherChoice, SessionBackend } from './backend'
 import type { ChangesService } from './changes'
 import type { Exec } from './exec'
@@ -58,6 +60,8 @@ export interface IpcDeps {
   updates: Pick<UpdateChecker, 'state' | 'checkNow' | 'onChange' | 'hasFeed'>
   pr: Pick<PrPoller, 'feedbackContext'>
   continueAt: Pick<ContinueScheduler, 'schedule' | 'cancel'>
+  /** Every session's built-in browser. */
+  browser?: Pick<BrowserManager, 'action' | 'states'>
   /** True for an unpackaged (dev) run. */
   dev: boolean
   /** What starts Claude (archiving relaunches it when the worktree can't be removed). */
@@ -253,6 +257,13 @@ export function registerIpc(d: IpcDeps): () => void {
     if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
   })
 
+  handle(IPC.browser, async (id: unknown, action: unknown) => {
+    if (!d.browser) return { ok: false, error: 'No built-in browser.' }
+    if (typeof id !== 'string' || !action || typeof action !== 'object' || typeof (action as { type?: unknown }).type !== 'string') return { ok: false, error: 'Bad request.' }
+    return d.browser.action(id, action as BrowserAction)
+  })
+  handle(IPC.getBrowserStates, () => d.browser?.states() ?? {})
+
   handle(IPC.openInCursor, async (id: string) => {
     const { cwd } = sessionFolder(id)
     try {
@@ -266,11 +277,12 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.setSettings, async (s: unknown) => {
     const wasOn = store.state.settings.checkForUpdates !== false
     const agentWas = store.state.settings.agentCli !== false
+    const browserWas = store.state.settings.browserTools !== false
     const r = await store.update((d) => { d.settings = settingsFrom(s, d.settings) })
     // Turned back on: check now rather than up to a day later.
     if (!wasOn && store.state.settings.checkForUpdates !== false) void d.updates.checkNow()
     // The agent note is in each session's files: rewrite them, so the change applies at their next launch.
-    if (agentWas !== (store.state.settings.agentCli !== false)) {
+    if (agentWas !== (store.state.settings.agentCli !== false) || browserWas !== (store.state.settings.browserTools !== false)) {
       for (const p of store.state.projects) void manager.rewriteProjectSessionFiles(p.id)
     }
     return r
