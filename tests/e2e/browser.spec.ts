@@ -108,7 +108,7 @@ async function startSession(title: string): Promise<string> {
 }
 
 test('every session has a Browser tab; nothing runs until it is used; the agent gets the tools', async () => {
-  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh', PITWALL_BROWSER_DEBUG: '1' }))
+  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh' }))
   await page.getByTestId('create-first-project').click()
   await page.getByTestId('project-name-input').fill('Acme')
   await page.getByTestId('git-name-input').fill('Jane Doe')
@@ -157,13 +157,23 @@ test('the agent drives the browser while the user looks at another tab', async (
   expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('size').value" })).text).toMatch(/^l\b/)
 
   const shot = await mcp(aId, 'browser_take_screenshot')
-  console.log(`[browser.spec] off-screen screenshot: ${shot.text.replace(/\n+/g, ' | ')}`)
   expect(shot.text).toContain('Screenshot of')
   expect(shot.image).toBeTruthy()
-  const png = Buffer.from(shot.image!, 'base64')
-  expect(png.subarray(1, 4).toString()).toBe('PNG')
-  expect(png.readUInt32BE(16)).toBeGreaterThan(200) // width
-  expect(png.length).toBeGreaterThan(2000) // a painted page, not a blank one
+  // A painted page: light, with the dark of its text on it (a page that painted nothing would be one colour).
+  const seen = await app!.evaluate(({ nativeImage }, b64) => {
+    const img = nativeImage.createFromBuffer(Buffer.from(b64, 'base64'))
+    const px = img.toBitmap()
+    let dark = 0, light = 0
+    for (let i = 0; i < px.length; i += 4) {
+      const v = px[i] + px[i + 1] + px[i + 2]
+      if (v < 240) dark++
+      else if (v > 660) light++
+    }
+    return { ...img.getSize(), dark, light }
+  }, shot.image!)
+  expect(seen.width).toBeGreaterThan(200)
+  expect(seen.dark).toBeGreaterThan(100)
+  expect(seen.light).toBeGreaterThan(seen.dark)
 
   expect((await mcp(aId, 'browser_console_messages', { onlyErrors: true })).text).toContain('fixture error 42')
   const reqs = (await mcp(aId, 'browser_network_requests', { filter: '/api/data' })).text

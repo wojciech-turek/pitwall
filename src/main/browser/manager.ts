@@ -88,10 +88,16 @@ export class BrowserManager {
   private readonly idleTimer: NodeJS.Timeout
   private readonly idleMs: number
   private disposed = false
-  /** An invisible window a page nobody sees is put in for a screenshot, where the platform paints nothing otherwise (Windows). */
+  /**
+   * Where pages nobody sees live. macOS: nowhere (a view in no window still paints for a screenshot and takes
+   * input). Windows and Linux: in the "stage", an invisible window, because there a view in no window paints
+   * nothing at all: screenshots and wheel events never complete. (The variable: tests, to try the stage on a Mac.)
+   */
+  private readonly staging = process.platform !== 'darwin' || process.env.PITWALL_BROWSER_STAGE === '1'
   private stage: BrowserWindow | null = null
-  /** Learned on the first screenshot of an unseen page: this platform needs the stage for them. (The variable: tests.) */
-  private needsStage = process.env.PITWALL_BROWSER_STAGE === '1'
+  private readonly staged = new Set<BrowserPage>()
+  /** False once the app's window is gone, until a tab is shown again: the stage must never be the app's last window. */
+  private stageAllowed = true
 
   constructor(private readonly deps: BrowserDeps) {
     this.stateFile = join(deps.dataDir, 'browser.json')
@@ -220,6 +226,7 @@ export class BrowserManager {
     const i = sb.pages.indexOf(page)
     if (i < 0) return
     this.detach(page)
+    this.unstage(page)
     sb.pages.splice(i, 1)
     if (sb.current > i || sb.current >= sb.pages.length) sb.current = Math.max(0, sb.current - 1)
     this.remember(sb)
@@ -229,11 +236,51 @@ export class BrowserManager {
 
   private readonly attached = new Map<BrowserPage, BrowserWindow>()
 
+  /** Takes the page out of the app's window. */
   private detach(page: BrowserPage): void {
     const win = this.attached.get(page)
     if (!win) return
     this.attached.delete(page)
     try { if (!win.isDestroyed()) win.contentView.removeChildView(page.view) } catch { /* window gone */ }
+  }
+
+  /** Takes the page off the stage; the stage goes when it is empty. */
+  private unstage(page: BrowserPage): void {
+    if (!this.staged.delete(page)) return
+    const w = this.stage
+    try { if (w && !w.isDestroyed()) w.contentView.removeChildView(page.view) } catch { /* window gone */ }
+    if (!this.staged.size) this.closeStage()
+  }
+
+  private closeStage(): void {
+    const w = this.stage
+    this.stage = null
+    this.staged.clear()
+    if (w && !w.isDestroyed()) w.destroy()
+  }
+
+  /** Puts a page nobody sees on the stage (where the platform needs one), at its own size. */
+  private toStage(page: BrowserPage, size: { width: number; height: number }): void {
+    if (!this.staging || !this.stageAllowed || !page.alive) return
+    if (!this.stage || this.stage.isDestroyed()) {
+      // Shown (so its contents are painted) but never seen, focused, clicked or listed: fully transparent.
+      const w = new BrowserWindow({
+        width: size.width, height: size.height, show: false, frame: false, opacity: 0, skipTaskbar: true, focusable: false,
+        resizable: false, minimizable: false, maximizable: false, hasShadow: false, title: '',
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      })
+      w.setIgnoreMouseEvents(true)
+      w.showInactive()
+      this.stage = w
+      this.staged.clear()
+    }
+    const [w, h] = this.stage.getContentSize()
+    if (size.width > w || size.height > h) this.stage.setContentSize(Math.max(w, size.width), Math.max(h, size.height))
+    if (!this.staged.has(page)) {
+      this.stage.contentView.addChildView(page.view)
+      this.staged.add(page)
+    }
+    page.view.setBounds({ x: 0, y: 0, ...size })
   }
 
   /** Draws the current page where the tab is, and takes every other page out of the window. */
@@ -244,9 +291,11 @@ export class BrowserManager {
       if (p !== cur || !sb.bounds || !win || win.isDestroyed()) {
         this.detach(p)
         if (p.alive) p.view.setBounds({ x: 0, y: 0, ...sb.size })
+        this.toStage(p, sb.size)
       }
     }
     if (cur?.alive && sb.bounds && win && !win.isDestroyed()) {
+      this.unstage(cur)
       const zoom = win.webContents.getZoomFactor()
       const b = sb.bounds
       const rect = { x: Math.round(b.x * zoom), y: Math.round(b.y * zoom), width: Math.max(1, Math.round(b.width * zoom)), height: Math.max(1, Math.round(b.height * zoom)) }
@@ -282,7 +331,7 @@ export class BrowserManager {
     if (forget) { delete this.saved[sb.id]; this.save() } else this.remember(sb)
     const pages = sb.pages.splice(0)
     sb.current = 0
-    for (const p of pages) { this.detach(p); p.destroy() }
+    for (const p of pages) { this.detach(p); this.unstage(p); p.destroy() }
     this.pumpIf(sb)
     this.emit(sb)
   }
@@ -309,71 +358,9 @@ export class BrowserManager {
 
   /** The window is going away: nothing is on screen any more. */
   hideAll(): void {
+    this.stageAllowed = false
     for (const sb of this.browsers.values()) { sb.bounds = null; this.place(sb) }
-    this.closeStage() // it must never be the app's last window
-  }
-
-  private closeStage(): void {
-    const w = this.stage
-    this.stage = null
-    if (w && !w.isDestroyed()) w.destroy()
-  }
-
-  private stageWindow(size: { width: number; height: number }): BrowserWindow {
-    if (!this.stage || this.stage.isDestroyed()) {
-      // Shown (so its contents are painted) but never seen, focused, clicked or listed: fully transparent.
-      const w = new BrowserWindow({
-        width: size.width, height: size.height, show: false, frame: false, opacity: 0, skipTaskbar: true, focusable: false,
-        resizable: false, minimizable: false, maximizable: false, hasShadow: false, title: '',
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
-      })
-      w.setIgnoreMouseEvents(true)
-      w.showInactive()
-      this.stage = w
-    }
-    this.stage.setContentSize(size.width, size.height)
-    return this.stage
-  }
-
-  /**
-   * A screenshot of the page (PNG, base64). A page drawn in the window, or on a platform that paints pages nobody
-   * sees (macOS), is captured where it is. Elsewhere (Windows) an unseen page never yields a frame, so it is put
-   * in an invisible window for the shot.
-   */
-  private async shoot(sb: SessionBrowser, page: BrowserPage, clip: { x: number; y: number; width: number; height: number }, scale: number, beyond: boolean): Promise<{ data: string; how: string }> {
-    const onScreen = this.attached.has(page)
-    if (onScreen || !this.needsStage) {
-      try {
-        return { data: await page.screenshot(clip, scale, beyond, onScreen ? 20_000 : 4000), how: 'direct' }
-      } catch (e) {
-        if (onScreen) throw e
-      }
-    }
-    const stage = this.stageWindow(sb.size)
-    stage.contentView.addChildView(page.view)
-    page.view.setBounds({ x: 0, y: 0, ...sb.size })
-    const tried: string[] = []
-    try {
-      await sleep(60)
-      for (const [how, shot] of [
-        ['stage', () => page.screenshot(clip, scale, beyond, 6000)],
-        ['stage, from the view', () => page.screenshot(clip, scale, beyond, 6000, false)]
-      ] as const) {
-        try {
-          const data = await shot()
-          this.needsStage = true
-          return { data, how }
-        } catch (e) {
-          tried.push(`${how}: ${errText(e)}`)
-        }
-      }
-      throw new Error(`Couldn't take a screenshot of a page that isn't on screen (${tried.join('; ')}). The other tools still work; ask the user to open the Browser tab if you need to see the page.`)
-    } finally {
-      try { if (!stage.isDestroyed()) stage.contentView.removeChildView(page.view) } catch { /* window gone */ }
-      // Back where it belongs: in the window if its tab came on screen meanwhile, else nowhere.
-      this.attached.delete(page)
-      this.place(sb)
-    }
+    this.closeStage()
   }
 
   dispose(): void {
@@ -384,7 +371,7 @@ export class BrowserManager {
       clearInterval(sb.pump)
       clearTimeout(sb.agentTimer)
       clearTimeout(sb.emitTimer)
-      for (const p of sb.pages.splice(0)) { this.detach(p); p.destroy() }
+      for (const p of sb.pages.splice(0)) { this.detach(p); this.unstage(p); p.destroy() }
     }
     clearTimeout(this.saveTimer)
     this.saveNow()
@@ -460,11 +447,12 @@ export class BrowserManager {
     this.pumpIf(sb)
   }
 
-  /** While the agent works on a page nobody sees, frames are forced so the page's animations move on. */
+  /** While the agent works on a page that is in no window (macOS), frames are forced so the page's animations move on. */
   private pumpIf(sb: SessionBrowser): void {
     const cur = this.cur(sb)
-    const want = !this.disposed && !!cur && !this.attached.has(cur) && Date.now() < sb.agentUntil
-    if (want && !sb.pump) sb.pump = setInterval(() => { const p = this.cur(sb); if (p && !this.attached.has(p)) void p.pump() }, PUMP_MS)
+    const unseen = (p: BrowserPage | undefined): p is BrowserPage => !!p && !this.attached.has(p) && !this.staged.has(p)
+    const want = !this.disposed && unseen(cur) && Date.now() < sb.agentUntil
+    if (want && !sb.pump) sb.pump = setInterval(() => { const p = this.cur(sb); if (unseen(p)) void p.pump() }, PUMP_MS)
     else if (!want && sb.pump) { clearInterval(sb.pump); sb.pump = undefined }
   }
 
@@ -479,6 +467,7 @@ export class BrowserManager {
         case 'show': {
           const b = a.bounds
           if (![b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n)) || b.width < 1 || b.height < 1) return { ok: false, error: 'Bad bounds.' }
+          this.stageAllowed = true
           sb.bounds = b
           sb.size = { width: Math.max(200, Math.round(b.width)), height: Math.max(150, Math.round(b.height)) }
           if (!sb.pages.length && !(await this.restore(sb)) && !sb.devOpened) {
@@ -898,8 +887,7 @@ export class BrowserManager {
     } else clip = { x: 0, y: 0, width: vp.width, height: vp.height }
     if (clip.width < 1 || clip.height < 1) return fail('The page has no size yet.')
     const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(clip.width, clip.height))
-    const { data, how } = await this.shoot(sb, page, clip, scale, beyond)
-    if (how !== 'direct' && process.env.PITWALL_BROWSER_DEBUG) sb.notes.push(`screenshot taken through the ${how}`)
+    const data = await page.screenshot(clip, scale, beyond)
     const w = Math.round(clip.width * scale), h = Math.round(clip.height * scale)
     const coords = ref || beyond ? '' : scale === 1
       ? ' Image pixels are viewport CSS pixels (as browser_mouse_click_xy takes).'
