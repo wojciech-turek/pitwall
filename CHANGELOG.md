@@ -16,7 +16,7 @@ All notable changes to Pitwall are listed here, newest first. Pitwall shows thes
   - The Server tab's **Open localhost** button now opens the dev server in the Browser tab.
   - **Let agents use the built-in browser** in Settings turns the tools off and leaves the tab.
   - Sessions that were already running get the tools the next time their agent starts (exit it and press Enter).
-  - Limits: a page that is off screen animates slowly (its timers and network run at full speed); pages inside frames from another site aren't in the page's text tree; DevTools opens in its own window.
+  - Limits: on macOS a page that is off screen animates slowly (its timers and network run at full speed); pages inside frames from another site aren't in the page's text tree; DevTools opens in its own window; an agent started while Pitwall is closed has no browser tools until it is restarted.
 - **The `pitwall` command on Windows.** Agents in a Windows session can now start helper sessions too: `pitwall new`, `list`, `status`, `wait` and `send` work in Claude and Codex sessions and in the Shell tab, as on macOS.
   - It works from Git Bash (where Claude Code runs its commands), PowerShell and cmd.
   - In PowerShell and cmd the command is a batch file, so a first prompt with line breaks, quotes or characters like `&`, `|` and `%` should go in a file: `pitwall new "<title>" --prompt-file <path>`. Agents are told this. Git Bash has no such limit.

@@ -256,9 +256,15 @@ Named and shaped after Playwright MCP, so the models' habits carry over:
   fail to connect, and an agent started while Pitwall is closed has no browser tools until it is restarted.
 - **A new page loads `about:blank` before the debugger's first command**: on a view that has loaded nothing,
   `Page.enable` never answers.
-- **Windows** is in the same change: the `pitwall` command's named pipe was merged in, and the tools are wired
-  wherever that socket exists. Proven on the Mac in the Windows arrangement (host launcher, Node stubs); on
-  Windows itself only by CI.
+- **Windows** is in the same change, and its CI jobs run the whole browser test (dev build and packaged app).
+  What CI taught: on Windows a view in no window paints nothing at all, so a screenshot and a mouse-wheel event
+  never complete there (clicks, typing and reading the page do). So on Windows and Linux a page nobody sees is
+  kept in the **stage**: one invisible window (opacity 0, no taskbar entry, not focusable, mouse passes through)
+  that exists only while such pages do, and is closed with the app's window so it is never the last one. In it a
+  page paints as if on screen. macOS keeps such pages in no window, with the frame pump
+  (`PITWALL_BROWSER_STAGE=1` tries the stage on a Mac). Tried on Windows only by CI, with stub agents: never on a
+  real Windows PC, and never with real Claude Code or Codex there.
+- **A tab an action opens is waited for**: a click that opens a new tab answers once that tab has loaded.
 - **DevTools** is in the ⋯ menu, not a toolbar button.
 - Not built: keyboard shortcuts inside the tab (⌘L, ⌘R); the text tree of frames from another site.
 

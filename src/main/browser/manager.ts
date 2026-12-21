@@ -588,6 +588,13 @@ export class BrowserManager {
     return lines.join('\n')
   }
 
+  /** After an action on `page`: its navigation, if it started one, and the load of a tab the action opened. */
+  private async settle(sb: SessionBrowser, page: BrowserPage): Promise<void> {
+    await page.settle()
+    const cur = this.cur(sb)
+    if (cur && cur !== page) await cur.settleNew()
+  }
+
   private done(sb: SessionBrowser, text: string, image?: BrowserToolReply['image']): BrowserToolReply {
     return { text: [text, this.footer(sb)].filter(Boolean).join('\n\n'), ...(image ? { image } : {}) }
   }
@@ -642,14 +649,14 @@ export class BrowserManager {
         if (!ref) return fail('browser_click needs a ref from browser_snapshot.')
         const p = await page.point(ref)
         await page.clickAt(p.x, p.y, { button: str(args.button), double: args.doubleClick === true })
-        await page.settle()
+        await this.settle(sb, page)
         return this.done(sb, `Clicked ${ref}.`)
       }
       case 'browser_mouse_click_xy': {
         const x = num(args.x), y = num(args.y)
         if (x === undefined || y === undefined) return fail('browser_mouse_click_xy needs x and y (CSS pixels in the viewport).')
         await page.clickAt(x, y, { button: str(args.button), double: args.doubleClick === true })
-        await page.settle()
+        await this.settle(sb, page)
         return this.done(sb, `Clicked at ${x}, ${y}.`)
       }
       case 'browser_hover': {
@@ -669,7 +676,7 @@ export class BrowserManager {
         const b = await page.point(to)
         for (let i = 1; i <= 8; i++) { await page.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: a.x + ((b.x - a.x) * i) / 8, y: a.y + ((b.y - a.y) * i) / 8, button: 'left', buttons: 1 }); await sleep(15) }
         await page.mouse('mouseReleased', b.x, b.y)
-        await page.settle()
+        await this.settle(sb, page)
         return this.done(sb, `Dragged ${from} to ${to}.`)
       }
       case 'browser_type': {
@@ -688,14 +695,14 @@ export class BrowserManager {
           if (!text) await page.press('Backspace')
         }
         if (text) { if (args.slowly === true) await page.typeSlowly(text); else await page.insertText(text) }
-        if (args.submit === true) { await page.press('Enter'); await page.settle() }
+        if (args.submit === true) { await page.press('Enter'); await this.settle(sb, page) }
         return this.done(sb, `Typed into ${ref}.`)
       }
       case 'browser_press_key': {
         const key = str(args.key)
         if (!key) return fail('browser_press_key needs a key.')
         await page.press(key)
-        await page.settle()
+        await this.settle(sb, page)
         return this.done(sb, `Pressed ${key}.`)
       }
       case 'browser_select_option': {
@@ -768,7 +775,7 @@ export class BrowserManager {
           if (r.error) return { ...this.done(sb, `The page threw: ${cut(r.error, 4000)}`), isError: true }
           out = r.value !== undefined ? (typeof r.value === 'string' ? r.value : JSON.stringify(r.value, null, 2)) : r.description ?? String(r.type ?? 'undefined')
         }
-        await page.settle()
+        await this.settle(sb, page)
         return this.done(sb, cut(out ?? 'undefined'))
       }
       case 'browser_console_messages': {

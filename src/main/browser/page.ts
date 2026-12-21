@@ -215,6 +215,13 @@ export class BrowserPage {
     await sleep(50)
   }
 
+  /** A page that was just opened (a pop-up, a new tab): waits until it has an address and has loaded (10 s at most). */
+  async settleNew(): Promise<void> {
+    const until = Date.now() + 10_000
+    while (Date.now() < until && !this.wc.isDestroyed() && (this.wc.getURL() === '' || this.wc.isLoadingMainFrame())) await sleep(50)
+    await sleep(50)
+  }
+
   async snapshot(): Promise<Snapshot> {
     const main = await this.cdp<{ nodes: AXNode[] }>('Accessibility.getFullAXTree')
     const trees: { nodes: AXNode[]; frameUrl?: string }[] = [{ nodes: main.nodes }]
