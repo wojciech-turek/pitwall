@@ -23,6 +23,10 @@ All notable changes to Pitwall are listed here, newest first. Pitwall shows thes
   - Sessions that were already running pick it up the next time their agent starts (exit it and press Enter, or restart Pitwall after the update).
   - **Let agents start sessions with the pitwall command** in Settings turns it off, as on macOS.
 
+### Fixed
+
+- `pitwall wait` could give the session's previous reply instead of the one that had just finished, when it answered in the instant the turn ended.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

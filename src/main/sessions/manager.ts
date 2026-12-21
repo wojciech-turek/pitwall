@@ -55,6 +55,8 @@ interface Tracked {
   runSeen: Map<string, number>
   /** Subagent id -> its transcript, once found. */
   runFiles: Map<string, string>
+  /** The agent's last reply as just read from its events: the store's copy is written a moment later. */
+  message?: string
 }
 
 const PERSIST_DEBOUNCE_MS = 250
@@ -167,6 +169,7 @@ export class SessionManager {
         if (account.id === null) view.accountPinned = true
         else view.accountId = account.id
       }
+      if (t?.message !== undefined) view.lastMessage = t.message
       if (rt.needsInput) view.needsInput = rt.needsInput
       if (rt.activity === 'exited' && rt.exitCode !== undefined) view.exitCode = rt.exitCode
       if (rt.lastEventAt) view.lastActivityAt = rt.lastEventAt
@@ -600,7 +603,10 @@ export class SessionManager {
     }
     // Only the session's own agent's conversation: the one a switch stopped may still say goodbye.
     const own = eventAgent(e) === agentOf(s)
-    void this.syncSid(id, e.sid && own ? [e.sid] : [], own && e.e === 'Stop' && e.msg != null ? e.msg : undefined).catch(() => {})
+    const message = own && e.e === 'Stop' && e.msg != null ? e.msg : undefined
+    // Shown from here on: a `pitwall wait` answered by this Stop must not give the reply before it.
+    if (message !== undefined) t.message = message
+    void this.syncSid(id, e.sid && own ? [e.sid] : [], message).catch(() => {})
     if (before !== after && (after === 'needs_you' || after === 'unread')) this.maybeNotify(s, after, t.rt)
     this.updateBadge()
     for (const cb of [...this.eventCbs]) cb(id, e)

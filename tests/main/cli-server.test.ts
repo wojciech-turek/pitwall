@@ -1,6 +1,6 @@
 import { createConnection } from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
@@ -439,16 +439,17 @@ describe('with the real session manager', () => {
     const long = 'Here is the plan. '.repeat(400) // 7200 characters: the event keeps only the first 300
     expect(await call('me', 'send', { id: 'kid', text: 'plan it' })).toEqual({ ok: true })
     await ev('kid', 'UserPromptSubmit')
-    await new Promise((r) => setTimeout(r, 20))
     await writeFile(join(sessionDir(paths, 'kid'), 'last-reply.txt'), long)
+    // Times set by hand, seconds apart: the file's clock and Date.now() can differ by more than a short sleep (Windows).
+    const written = new Date(Date.now() + 5000)
+    await utimes(join(sessionDir(paths, 'kid'), 'last-reply.txt'), written, written)
     await ev('kid', 'Stop', { msg: long.slice(0, 300) })
     expect((await call('me', 'wait', { id: 'kid' })).lastMessage).toBe(long)
     expect((await call('me', 'status', { id: 'kid' })).lastMessage).toBe(long)
     // The next turn's reply has no file (yet): its event's text, marked as cut.
     expect(await call('me', 'send', { id: 'kid', text: 'more' })).toEqual({ ok: true })
-    await new Promise((r) => setTimeout(r, 20))
-    await ev('kid', 'UserPromptSubmit')
-    await ev('kid', 'Stop', { msg: 'y'.repeat(300) })
+    await ev('kid', 'UserPromptSubmit', { t: written.getTime() + 5000 })
+    await ev('kid', 'Stop', { t: written.getTime() + 5001, msg: 'y'.repeat(300) })
     expect((await call('me', 'wait', { id: 'kid' })).lastMessage).toBe('y'.repeat(300) + '…')
   })
 })
