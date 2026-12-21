@@ -240,10 +240,20 @@ Named and shaped after Playwright MCP, so the models' habits carry over:
 - **Memory** (asked for on 2026-12-21): nothing exists until the tab or a tool is used; a browser neither on screen
   nor used for 15 minutes is closed with its address kept (`PITWALL_BROWSER_IDLE_MS` for tests); the agent and
   the ⋯ menu can close it or wipe its data; the menu shows the memory closing frees.
-- **The token** isn't in the environment the MCP server is given: the server is passed the session's folder and
-  reads the socket and token from `env.json` there (owner-only), so nothing depends on which variables an agent
-  passes on. Verified with real Claude Code 2.1 and Codex 0.179: both load the server, neither asks before a tool
-  (Claude by the allow rule, Codex by `default_tools_approval_mode="approve"`), both see screenshots.
+- **No helper process: the MCP server is inside Pitwall, over HTTP.** The stdio server described above was built
+  first and measured: one idle helper (Electron as Node) per session is about 49 MB, used or not, which breaks the
+  memory rule. So the tools are served by the main process at `http://127.0.0.1:<port>/mcp/<session id>`
+  (`src/main/browser/http.ts`): one JSON-RPC message per POST, answered as JSON, nothing kept between requests.
+  A request needs the session's token (`Authorization: Bearer …`, the `pitwall` command's token) and is refused
+  if it carries an `Origin` or another `Host` (so no web page can make it). The port is saved and reused, so a
+  running agent finds the endpoint again after Pitwall restarts. Claude gets it in `mcp.json` (owner-only, it
+  holds the token); Codex gets the address and the *name* of the variable the token is in
+  (`bearer_token_env_var="PITWALL_CLI_TOKEN"`), so the token is never on a command line. This is a listening port
+  on the loopback interface, which the design above avoided; unlike a debug port it gives nothing without a
+  session's token and reaches only that session's browser. Verified with real Claude Code 2.1 and Codex 0.179:
+  both connect, neither asks before a tool (Claude by the allow rule, Codex by
+  `default_tools_approval_mode="approve"`), both see screenshots. If Pitwall is closed, the agent's tool calls
+  fail to connect, and an agent started while Pitwall is closed has no browser tools until it is restarted.
 - **A new page loads `about:blank` before the debugger's first command**: on a view that has loaded nothing,
   `Page.enable` never answers.
 - **Windows** is in the same change: the `pitwall` command's named pipe was merged in, and the tools are wired

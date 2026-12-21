@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -98,9 +98,12 @@ test('real Claude Code orders through the built-in browser', async () => {
 
 test('real Codex orders through the built-in browser', async () => {
   const dir = join(e.dataDir, 'sessions', id)
-  const mcp = `{command=${JSON.stringify(process.execPath)},args=[${JSON.stringify(join(process.cwd(), 'out/mcp/index.js'))},${JSON.stringify(dir)}],env={ELECTRON_RUN_AS_NODE="1"},default_tools_approval_mode="approve"}`
+  const conf = (JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { url: string }> }).mcpServers['pitwall-browser']
+  const vars = JSON.parse(readFileSync(join(dir, 'env.json'), 'utf8')) as Record<string, string>
+  // As the launcher gives it to Codex: the address, the token by its variable's name, the tools approved.
+  const mcp = `{url=${JSON.stringify(conf.url)},bearer_token_env_var="PITWALL_CLI_TOKEN",default_tools_approval_mode="approve"}`
   const { stdout } = await run('codex', ['exec', '--skip-git-repo-check', '-c', `mcp_servers.pitwall-browser=${mcp}`, task('red gizmo', 3)],
-    { cwd: e.repo.root, env: realEnv(), timeout: 240_000, maxBuffer: 10 * 1024 * 1024 })
+    { cwd: e.repo.root, env: { ...realEnv(), PITWALL_CLI_TOKEN: vars.PITWALL_CLI_TOKEN }, timeout: 240_000, maxBuffer: 10 * 1024 * 1024 })
   writeFileSync(join(SCREENS, '..', 'browser-real-codex.txt'), stdout)
   expect(orders).toContain('red gizmo x3')
   expect(stdout).toMatch(/ZX-\d41/)

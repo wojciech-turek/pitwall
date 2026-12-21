@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -53,30 +52,16 @@ test.afterAll(async () => {
 
 interface ToolResult { text: string; image?: string; isError: boolean }
 
-/** One tool call the way an agent makes it: through the MCP server (stdio), which asks the running app over its socket. */
-function mcp(sessionId: string, name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [join(process.cwd(), 'out/mcp/index.js'), join(e.dataDir, 'sessions', sessionId)], { stdio: ['pipe', 'pipe', 'inherit'] })
-    let out = ''
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (d: string) => {
-      out += d
-      for (const line of out.split('\n')) {
-        if (!line.trim()) continue
-        let msg: { id?: number; result?: { content?: { type: string; text?: string; data?: string }[]; isError?: boolean }; error?: { message: string } }
-        try { msg = JSON.parse(line) } catch { continue }
-        if (msg.id !== 2) continue
-        child.stdin.end()
-        if (msg.error) return reject(new Error(msg.error.message))
-        const c = msg.result?.content ?? []
-        return resolve({ text: c.filter((x) => x.type === 'text').map((x) => x.text).join('\n'), image: c.find((x) => x.type === 'image')?.data, isError: msg.result?.isError === true })
-      }
-    })
-    child.on('error', reject)
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } }) + '\n')
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) + '\n')
-  })
+/** One tool call the way an agent makes it: a POST to the MCP endpoint its mcp.json names, with the token there. */
+async function mcp(sessionId: string, name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  const conf = JSON.parse(readFileSync(join(e.dataDir, 'sessions', sessionId, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> }
+  const { url, headers } = conf.mcpServers['pitwall-browser']
+  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } }) })
+  if (res.status !== 200) throw new Error(`The endpoint answered ${res.status}`)
+  const msg = await res.json() as { result?: { content?: { type: string; text?: string; data?: string }[]; isError?: boolean }; error?: { message: string } }
+  if (msg.error) throw new Error(msg.error.message)
+  const c = msg.result?.content ?? []
+  return { text: c.filter((x) => x.type === 'text').map((x) => x.text).join('\n'), image: c.find((x) => x.type === 'image')?.data, isError: msg.result?.isError === true }
 }
 
 /** The ref of the first snapshot line that matches. */
@@ -133,8 +118,11 @@ test('every session has a Browser tab; nothing runs until it is used; the agent 
 
   // The agent was started with the browser's MCP server, allowed without prompts.
   const dir = join(e.dataDir, 'sessions', aId)
-  const mcpJson = JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { args: string[] }> }
-  expect(mcpJson.mcpServers['pitwall-browser'].args[1]).toBe(dir)
+  const mcpJson = JSON.parse(readFileSync(join(dir, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { type: string; url: string }> }
+  expect(mcpJson.mcpServers['pitwall-browser'].type).toBe('http')
+  expect(mcpJson.mcpServers['pitwall-browser'].url).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/${aId}$`))
+  // No helper process per session: the tools are served from inside the app.
+  expect(existsSync(join(process.cwd(), 'out/mcp'))).toBe(false)
   expect((JSON.parse(readFileSync(join(dir, 'hooks.json'), 'utf8')) as { permissions: { allow: string[] } }).permissions.allow).toContain('mcp__pitwall-browser')
   expect(readFileSync(e.env.STUB_CLAUDE_LOG, 'utf8')).toContain('--mcp-config')
 
@@ -262,28 +250,39 @@ test("sessions don't share cookies; close frees the pages; clear data wipes the 
 })
 
 test('a session can only reach its own browser, and Settings can turn the tools off', async () => {
-  // Beta's files with Alpha's id: the token doesn't match.
-  const env = JSON.parse(readFileSync(join(e.dataDir, 'sessions', bId, 'env.json'), 'utf8')) as Record<string, string>
-  expect(env.PITWALL_SESSION_ID).toBe(bId)
-  await page.evaluate(async () => {
-    const s = (await window.pitwall.getSnapshot()).settings
-    await window.pitwall.setSettings({ ...s, browserTools: false })
-  })
-  const off = await mcp(aId, 'browser_snapshot')
-  expect(off.isError).toBe(true)
-  expect(off.text).toContain('off in Pitwall')
+  // Alpha's address with Beta's token: refused.
+  const conf = (id: string): { url: string; headers: Record<string, string> } =>
+    (JSON.parse(readFileSync(join(e.dataDir, 'sessions', id, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { url: string; headers: Record<string, string> }> }).mcpServers['pitwall-browser']
+  const a = conf(aId), b = conf(bId)
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_snapshot', arguments: {} } })
+  expect((await fetch(a.url, { method: 'POST', headers: { 'content-type': 'application/json', ...b.headers }, body })).status).toBe(401)
+  expect((await fetch(a.url, { method: 'POST', headers: { 'content-type': 'application/json', ...a.headers, origin: base }, body })).status).toBe(403)
+
+  type Api = { pitwall: { getSnapshot(): Promise<{ settings: Record<string, unknown> }>; setSettings(s: Record<string, unknown>): Promise<void> } }
+  const setTools = (on: boolean): Promise<void> => page.evaluate(async (v) => {
+    const api = (globalThis as unknown as Api).pitwall
+    await api.setSettings({ ...(await api.getSnapshot()).settings, browserTools: v })
+  }, on)
+  await setTools(false)
+  // An agent still running with the old config is told so; new launches get no config at all.
+  const off = await fetch(a.url, { method: 'POST', headers: { 'content-type': 'application/json', ...a.headers }, body })
+  const offMsg = await off.json() as { result: { content: { text: string }[]; isError: boolean } }
+  expect(offMsg.result.isError).toBe(true)
+  expect(offMsg.result.content[0].text).toContain('off in Pitwall')
   await waitFor(async () => !existsSync(join(e.dataDir, 'sessions', aId, 'mcp.json')), 5000, 'mcp.json is removed')
-  await page.evaluate(async () => {
-    const s = (await window.pitwall.getSnapshot()).settings
-    await window.pitwall.setSettings({ ...s, browserTools: true })
-  })
+  await setTools(true)
+  await waitFor(async () => existsSync(join(e.dataDir, 'sessions', aId, 'mcp.json')), 5000, 'mcp.json is back')
   expect((await mcp(aId, 'browser_snapshot')).isError).toBe(false)
 })
 
 test('an unused browser is closed to save memory and comes back where it was', async () => {
+  const urlOf = (): string => (JSON.parse(readFileSync(join(e.dataDir, 'sessions', aId, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { url: string }> }).mcpServers['pitwall-browser'].url
+  const before = urlOf()
   await app!.close()
   ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh', PITWALL_BROWSER_IDLE_MS: '1500' }))
   await expect(page.getByTestId('session-row')).toHaveCount(2, { timeout: 30_000 })
+  // The same address after a restart: an agent that was already running still reaches its browser.
+  expect(urlOf()).toBe(before)
   expect(await browserPages()).toBe(0) // nothing is reopened at start
   const nav = await mcp(aId, 'browser_navigate', { url: base + '/second' })
   expect(nav.text).toContain('Second page')

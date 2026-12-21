@@ -18,6 +18,7 @@ import { registerIpc } from './ipc'
 import { electronNotifier } from './notifier'
 import { cliSocketPath, loadCliKey } from './cli/auth'
 import { BrowserManager } from './browser/manager'
+import { BrowserHttp } from './browser/http'
 import { CliServer } from './cli/server'
 import { eventsFile, resolvePaths, sessionDir } from './paths'
 import { appUserModelId } from './platform'
@@ -250,11 +251,6 @@ async function bootstrap(): Promise<void> {
     console.error('pitwall command key unavailable:', e)
   }
   const cliJs = join(import.meta.dirname, '../cli/index.js')
-  // The built-in browser's MCP server, which a session's agent starts (it reaches the browser over the same socket).
-  const mcpJs = join(import.meta.dirname, '../mcp/index.js')
-  const mgr = new SessionManager({ store, paths, git, backend, exec, env, home, mutex, notifier, launcher, history, ports: new PortAllocator(), cliKey, cliJs, mcpJs })
-  manager = mgr
-  await mgr.init()
   // Every session's built-in browser: nothing exists until a Browser tab is used or an agent calls a browser tool.
   const idleMs = Number(process.env.PITWALL_BROWSER_IDLE_MS)
   const browsers = new BrowserManager({
@@ -278,13 +274,31 @@ async function bootstrap(): Promise<void> {
     ...(Number.isInteger(idleMs) && idleMs >= 100 ? { idleMs } : {})
   })
   browser = browsers
+  // The agents' way in: an MCP server inside Pitwall (no helper process per session). Up before sessions' files are
+  // written, which name its address.
+  let browserHttp: BrowserHttp | null = null
+  if (cliKey) {
+    browserHttp = new BrowserHttp({ key: cliKey, portFile: join(paths.dataDir, 'browser-port'), call: (id, tool, args) => browsers.call(id, tool, args) })
+    try {
+      await browserHttp.start()
+    } catch (e) {
+      console.error('browser tools endpoint did not start:', e)
+      browserHttp = null
+    }
+  }
+  const mgr: SessionManager = new SessionManager({
+    store, paths, git, backend, exec, env, home, mutex, notifier, launcher, history, ports: new PortAllocator(), cliKey, cliJs,
+    browserUrl: (id) => browserHttp?.url(id)
+  })
+  manager = mgr
+  await mgr.init()
   void browsers.sweep()
   const offBrowserSessions = mgr.onSnapshot((snap) => browsers.sessionsChanged(new Set(snap.sessions.map((s) => s.id))))
-  disposeBrowser = () => { offBrowserSessions(); browsers.dispose(); browser = null }
+  disposeBrowser = () => { offBrowserSessions(); void browserHttp?.stop(); browsers.dispose(); browser = null }
   // The `pitwall` command's socket (a named pipe on Windows): sessions ask Pitwall to start and watch helper sessions.
   if (cliKey) {
     try {
-      const cli = new CliServer({ key: cliKey, socketPath: cliSocketPath(paths.dataDir), manager: mgr, browser: browsers })
+      const cli = new CliServer({ key: cliKey, socketPath: cliSocketPath(paths.dataDir), manager: mgr })
       await cli.start()
       disposeCli = () => { void cli.stop() }
     } catch (e) {

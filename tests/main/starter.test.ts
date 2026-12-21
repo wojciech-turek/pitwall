@@ -291,14 +291,15 @@ describe('startSession', () => {
 
   test("the built-in browser's tools: Claude gets mcp.json, the allow rule and a word in the note; off in Settings removes them", async () => {
     const { sp } = await addRepo()
-    deps = { ...deps, cliKey: Buffer.alloc(32, 7), cliJs: '/app/out/cli/index.js', mcpJs: '/app/out/mcp/index.js' }
+    deps = { ...deps, cliKey: Buffer.alloc(32, 7), cliJs: '/app/out/cli/index.js', browserUrl: (id) => `http://127.0.0.1:4455/mcp/${id}` }
     await start(input(sp))
     const s = store.state.sessions[0]
     const d = sessionDir(t.paths, s.id)
-    const mcp = JSON.parse(await readFile(join(d, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> }
-    // The session's folder, not the token: the server reads the token from env.json there.
-    expect(mcp.mcpServers['pitwall-browser']).toEqual({ command: process.execPath, args: ['/app/out/mcp/index.js', d], env: { ELECTRON_RUN_AS_NODE: '1' } })
-    expect(JSON.stringify(mcp)).not.toContain(cliToken(Buffer.alloc(32, 7), s.id))
+    const mcp = JSON.parse(await readFile(join(d, 'mcp.json'), 'utf8')) as { mcpServers: Record<string, unknown> }
+    expect(mcp.mcpServers['pitwall-browser']).toEqual({
+      type: 'http', url: `http://127.0.0.1:4455/mcp/${s.id}`, headers: { Authorization: `Bearer ${cliToken(Buffer.alloc(32, 7), s.id)}` }
+    })
+    if (!WINDOWS) expect((await stat(join(d, 'mcp.json'))).mode & 0o777).toBe(0o600) // it holds the token
     const settings = JSON.parse(await readFile(join(d, 'hooks.json'), 'utf8')) as { permissions?: { allow: string[] }; hooks: object }
     expect(settings.permissions).toEqual({ allow: ['mcp__pitwall-browser'] })
     expect(settings.hooks).toBeTruthy()
@@ -319,13 +320,15 @@ describe('startSession', () => {
 
   test("the built-in browser's tools: Codex gets the server on its command line, approved, and the note on one line", async () => {
     const { sp } = await addRepo()
-    deps = { ...deps, cliKey: Buffer.alloc(32, 7), cliJs: '/app/out/cli/index.js', mcpJs: '/app/out/mcp/index.js' }
+    deps = { ...deps, cliKey: Buffer.alloc(32, 7), cliJs: '/app/out/cli/index.js', browserUrl: (id) => `http://127.0.0.1:4455/mcp/${id}` }
     const s = { id: 's_cx', subProjectId: sp.id, title: 'C', slug: 'c', claudeSessionId: '', cwd: sp.path, createdAt: 0, lastViewedAt: 0, agent: 'codex' } as Session
     const d = sessionDir(t.paths, s.id)
     await mkdir(d, { recursive: true })
     await writeSessionFiles(s, deps)
     const toml = (await readFile(join(d, 'codex-mcp.toml'), 'utf8')).trim()
-    expect(toml).toBe(`{command=${JSON.stringify(process.execPath)},args=["/app/out/mcp/index.js",${JSON.stringify(d)}],env={ELECTRON_RUN_AS_NODE="1"},default_tools_approval_mode="approve"}`)
+    // The token by the name of its variable, never itself: this goes on Codex's command line.
+    expect(toml).toBe('{url="http://127.0.0.1:4455/mcp/s_cx",bearer_token_env_var="PITWALL_CLI_TOKEN",default_tools_approval_mode="approve"}')
+    expect(JSON.parse(await readFile(join(d, 'env.json'), 'utf8')).PITWALL_CLI_TOKEN).toBe(cliToken(Buffer.alloc(32, 7), s.id))
     expect(await has(join(d, 'mcp.json'))).toBe(false)
     const note = JSON.parse((await readFile(join(d, 'codex-note.toml'), 'utf8')).trim()) as string
     expect(note).toBe(agentNote(WINDOWS) + ' ' + BROWSER_NOTE)
@@ -335,9 +338,9 @@ describe('startSession', () => {
     expect(await has(join(d, 'codex-mcp.toml'))).toBe(false)
   })
 
-  test('without the command key there is no socket to reach, so no browser tools are offered', async () => {
+  test('without the command key there is no token to show, so no browser tools are offered', async () => {
     const { sp } = await addRepo()
-    deps = { ...deps, mcpJs: '/app/out/mcp/index.js' }
+    deps = { ...deps, browserUrl: (id) => `http://127.0.0.1:4455/mcp/${id}` }
     await start(input(sp))
     const d = sessionDir(t.paths, store.state.sessions[0].id)
     expect(await has(join(d, 'mcp.json'))).toBe(false)

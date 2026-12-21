@@ -81,6 +81,8 @@ export class BrowserPage {
     await this.cdp('Runtime.enable')
     await this.cdp('Network.enable', { maxPostDataSize: 65536 })
     await this.cdp('Log.enable').catch(() => undefined)
+    // The page believes it has the keyboard even when nobody is looking at it, so typing and focus handlers work.
+    await this.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
     await this.cdp('Runtime.addBinding', { name: DIALOG_BINDING })
     await this.cdp('Page.addScriptToEvaluateOnNewDocument', { source: DIALOG_SCRIPT })
     // The document already there (a pop-up's first one) gets it too.

@@ -1,5 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:net'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,8 +6,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { parseChord } from '../../src/main/browser/keys'
 import { renderSnapshot, type AXNode } from '../../src/main/browser/snapshot'
 import { checkUrl } from '../../src/main/browser/urls'
-import { cliSocketPath } from '../../src/main/cli/auth'
-import { handle, readSession, TOOLS } from '../../src/mcp/index'
+import { BrowserHttp } from '../../src/main/browser/http'
+import { cliToken } from '../../src/main/cli/auth'
+import { handleMcp, TOOLS } from '../../src/shared/browser-mcp'
 
 describe('checkUrl (what the browser will open)', () => {
   const root = process.platform === 'win32' ? 'C:\\work\\repo' : '/work/repo'
@@ -133,43 +133,20 @@ describe('renderSnapshot', () => {
   })
 })
 
-describe('the MCP server', () => {
-  let dir: string
-  let server: Server | undefined
-  const seen: Record<string, unknown>[] = []
-  beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pwmcp-')); seen.length = 0 })
-  afterEach(async () => {
-    await new Promise((r) => (server ? server.close(() => r(undefined)) : r(undefined)))
-    server = undefined
-    await rm(dir, { recursive: true, force: true })
-  })
-  const listen = async (answer: object): Promise<void> => {
-    const sock = cliSocketPath(dir)
-    await writeFile(join(dir, 'env.json'), JSON.stringify({ PITWALL_CLI_SOCKET: sock, PITWALL_CLI_TOKEN: 'tok', PITWALL_SESSION_ID: 's_1' }))
-    server = createServer((c) => {
-      let buf = ''
-      c.on('data', (d) => {
-        buf += d.toString()
-        if (!buf.includes('\n')) return
-        seen.push(JSON.parse(buf.split('\n')[0]) as Record<string, unknown>)
-        c.end(JSON.stringify(answer) + '\n')
-      })
-    })
-    await new Promise<void>((r) => server!.listen(sock, () => r()))
-  }
-
+describe('the MCP protocol (handleMcp)', () => {
+  const none = async (): Promise<never> => { throw new Error('not called') }
   test('initialize answers with the tools capability and the asked protocol version', async () => {
-    const r = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, dir) as { result: { protocolVersion: string; serverInfo: { name: string }; instructions: string } }
-    expect(r.result.protocolVersion).toBe('2025-03-26')
+    const r = await handleMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }, none) as { result: { protocolVersion: string; serverInfo: { name: string }; instructions: string } }
+    expect(r.result.protocolVersion).toBe('2025-11-25')
     expect(r.result.serverInfo.name).toBe('pitwall-browser')
     expect(r.result.instructions).toContain('Browser tab')
-    const other = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '1999-01-01' } }, dir) as { result: { protocolVersion: string } }
+    const other = await handleMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '1999-01-01' } }, none) as { result: { protocolVersion: string } }
     expect(other.result.protocolVersion).toBe('2025-06-18')
-    expect(await handle({ jsonrpc: '2.0', method: 'notifications/initialized' }, dir)).toBeNull()
+    expect(await handleMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, none)).toBeNull()
   })
 
   test('tools/list names every tool with a schema; reading tools say they only read', async () => {
-    const r = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, dir) as { result: { tools: { name: string; inputSchema: { type: string }; annotations: { readOnlyHint: boolean } }[] } }
+    const r = await handleMcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, none) as { result: { tools: { name: string; inputSchema: { type: string }; annotations: { readOnlyHint: boolean } }[] } }
     const names = r.result.tools.map((t) => t.name)
     expect(names).toEqual(TOOLS.map((t) => t.name))
     for (const n of ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_take_screenshot', 'browser_evaluate', 'browser_tabs', 'browser_close', 'browser_clear_data']) expect(names).toContain(n)
@@ -179,31 +156,102 @@ describe('the MCP server', () => {
     expect(r.result.tools.find((t) => t.name === 'browser_click')!.annotations.readOnlyHint).toBe(false)
   })
 
-  test("a tool call goes to Pitwall with the session's token; an image comes back as an image", async () => {
-    await listen({ ok: true, text: 'Screenshot.', image: { data: 'QUJD', mimeType: 'image/png' } })
-    expect(readSession(dir)).toMatchObject({ token: 'tok', session: 's_1' })
-    const r = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_take_screenshot', arguments: { fullPage: true } } }, dir) as { result: { content: { type: string; text?: string; data?: string }[]; isError: boolean } }
-    expect(seen[0]).toMatchObject({ v: 1, session: 's_1', token: 'tok', cmd: 'browser', args: { tool: 'browser_take_screenshot', args: { fullPage: true } } })
+  test('a tool call runs the tool; an image comes back as an image, a thrown error as a tool error', async () => {
+    const calls: unknown[] = []
+    const r = await handleMcp({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_take_screenshot', arguments: { fullPage: true } } },
+      async (name, args) => { calls.push({ name, args }); return { text: 'Screenshot.', image: { data: 'QUJD', mimeType: 'image/png' } } }) as { result: { content: unknown[]; isError: boolean } }
+    expect(calls).toEqual([{ name: 'browser_take_screenshot', args: { fullPage: true } }])
     expect(r.result.content).toEqual([{ type: 'image', data: 'QUJD', mimeType: 'image/png' }, { type: 'text', text: 'Screenshot.' }])
     expect(r.result.isError).toBe(false)
-  })
-
-  test("Pitwall's refusals and a closed Pitwall are tool errors the agent can read", async () => {
-    await listen({ ok: false, error: 'Not a Pitwall session.' })
-    const refused = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'browser_snapshot' } }, dir) as { result: { content: { text: string }[]; isError: boolean } }
-    expect(refused.result).toMatchObject({ isError: true, content: [{ type: 'text', text: 'Not a Pitwall session.' }] })
-    await new Promise((r) => server!.close(() => r(undefined)))
-    server = undefined
-    const closed = await handle({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'browser_snapshot' } }, dir) as { result: { content: { text: string }[]; isError: boolean } }
-    expect(closed.result.isError).toBe(true)
-    expect(closed.result.content[0].text).toContain("Pitwall isn't open")
-    const none = await handle({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'browser_snapshot' } }, join(dir, 'missing')) as { result: { content: { text: string }[]; isError: boolean } }
-    expect(none.result.content[0].text).toContain('files are missing')
+    const thrown = await handleMcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'browser_snapshot', arguments: 'junk' } }, async () => { throw new Error('boom') }) as { result: { content: { text: string }[]; isError: boolean } }
+    expect(thrown.result).toEqual({ content: [{ type: 'text', text: 'boom' }], isError: true })
   })
 
   test('an unknown tool or method is a protocol error', async () => {
-    expect(await handle({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'rm_rf' } }, dir)).toMatchObject({ error: { code: -32602 } })
-    expect(await handle({ jsonrpc: '2.0', id: 8, method: 'nope' }, dir)).toMatchObject({ error: { code: -32601 } })
-    expect(await handle({ jsonrpc: '2.0', id: 9, method: 'ping' }, dir)).toMatchObject({ result: {} })
+    expect(await handleMcp({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'rm_rf' } }, none)).toMatchObject({ error: { code: -32602 } })
+    expect(await handleMcp({ jsonrpc: '2.0', id: 8, method: 'nope' }, none)).toMatchObject({ error: { code: -32601 } })
+    expect(await handleMcp({ jsonrpc: '2.0', id: 9, method: 'ping' }, none)).toMatchObject({ result: {} })
+  })
+})
+
+describe("the agents' endpoint (BrowserHttp)", () => {
+  const KEY = Buffer.alloc(32, 5)
+  let dir: string
+  let http: BrowserHttp | undefined
+  const calls: { id: string; tool: string; args: Record<string, unknown> }[] = []
+  beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'pwhttp-')); calls.length = 0 })
+  afterEach(async () => {
+    await http?.stop()
+    http = undefined
+    await rm(dir, { recursive: true, force: true })
+  })
+  const boot = async (): Promise<BrowserHttp> => {
+    http = new BrowserHttp({ key: KEY, portFile: join(dir, 'browser-port'), call: async (id, tool, args) => { calls.push({ id, tool, args }); return { text: `ran ${tool}` } } })
+    await http.start()
+    return http
+  }
+  const post = (url: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> =>
+    fetch(url, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body), headers: { 'content-type': 'application/json', ...headers } })
+  const auth = (id: string): Record<string, string> => ({ authorization: `Bearer ${cliToken(KEY, id)}` })
+  const callMsg = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_snapshot', arguments: { a: 1 } } }
+
+  test("a session's token reaches that session's browser, and only it", async () => {
+    const h = await boot()
+    const url = h.url('s_a')!
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/s_a$/)
+    const ok = await post(url, callMsg, auth('s_a'))
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toMatchObject({ id: 1, result: { content: [{ type: 'text', text: 'ran browser_snapshot' }], isError: false } })
+    expect(calls).toEqual([{ id: 's_a', tool: 'browser_snapshot', args: { a: 1 } }])
+    // Another session's token, no token, a made-up one: never the browser.
+    expect((await post(url, callMsg, auth('s_b'))).status).toBe(401)
+    expect((await post(url, callMsg)).status).toBe(401)
+    expect((await post(url, callMsg, { authorization: 'Bearer ' + 'f'.repeat(64) })).status).toBe(401)
+    expect((await post(h.url('../x')!, callMsg, auth('s_a'))).status).toBe(404)
+    expect(calls).toHaveLength(1)
+  })
+
+  test('a request a web page could make is refused, token or not', async () => {
+    const h = await boot()
+    const url = h.url('s_a')!
+    expect((await post(url, callMsg, { ...auth('s_a'), origin: 'https://evil.test' })).status).toBe(403)
+    expect((await post(url, callMsg, { ...auth('s_a'), origin: 'null' })).status).toBe(403)
+    expect(calls).toHaveLength(0)
+  })
+
+  test('notifications get 202, a stream or a delete 405, junk 400; a batch is answered as one', async () => {
+    const h = await boot()
+    const url = h.url('s_a')!
+    expect((await post(url, { jsonrpc: '2.0', method: 'notifications/initialized' }, auth('s_a'))).status).toBe(202)
+    expect((await fetch(url, { headers: auth('s_a') })).status).toBe(405)
+    expect((await fetch(url, { method: 'DELETE', headers: auth('s_a') })).status).toBe(405)
+    const junk = await post(url, '{not json', auth('s_a'))
+    expect(junk.status).toBe(400)
+    expect(await junk.json()).toMatchObject({ error: { code: -32700 } })
+    const batch = await post(url, [{ jsonrpc: '2.0', id: 1, method: 'ping' }, { jsonrpc: '2.0', method: 'notifications/x' }, 7], auth('s_a'))
+    expect(await batch.json()).toMatchObject([{ id: 1, result: {} }, { error: { code: -32600 } }])
+    expect((await post(url, 'x'.repeat(1024 * 1024 + 10), auth('s_a'))).status).toBe(413)
+  })
+
+  test('the port is kept, so agents find the endpoint again after a restart', async () => {
+    const h = await boot()
+    const url = h.url('s_a')!
+    const port = (await readFile(join(dir, 'browser-port'), 'utf8')).trim()
+    expect(url).toContain(`:${port}/`)
+    await h.stop()
+    expect(h.url('s_a')).toBeUndefined()
+    const again = await boot()
+    expect(again.url('s_a')).toBe(url)
+    expect((await post(url, callMsg, auth('s_a'))).status).toBe(200)
+    // The port taken by something else: another one, and the file follows.
+    const second = new BrowserHttp({ key: KEY, portFile: join(dir, 'browser-port'), call: async () => ({ text: '' }) })
+    await second.start()
+    try {
+      expect(second.url('s_a')).not.toBe(url)
+      expect(second.url('s_a')).toContain(`:${(await readFile(join(dir, 'browser-port'), 'utf8')).trim()}/`)
+    } finally {
+      await second.stop()
+    }
+    await writeFile(join(dir, 'browser-port'), 'rubbish')
   })
 })

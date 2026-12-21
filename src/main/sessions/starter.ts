@@ -51,8 +51,8 @@ export interface StarterDeps {
   cliKey?: Buffer
   /** The bundled client (out/cli/index.js) the `pitwall` command runs. */
   cliJs?: string
-  /** The built-in browser's MCP server (out/mcp/index.js). Without it, agents get no browser tools. */
-  mcpJs?: string
+  /** Where the session's agent reaches the built-in browser's tools (an MCP server in Pitwall). Without it, agents get none. */
+  browserUrl?: (sessionId: string) => string | undefined
 }
 
 /** True when the host's launcher runs this app's sessions (Windows; PITWALL_LAUNCHER=host elsewhere). */
@@ -163,10 +163,10 @@ export async function writeSessionFiles(session: Session, deps: StarterDeps): Pr
   const cli = deps.cliKey && deps.cliJs
     ? { socket: cliSocketPath(deps.paths.dataDir, deps.platform), token: cliToken(deps.cliKey, session.id), node: process.execPath, js: deps.cliJs, dir: deps.paths.cliBinDir }
     : undefined
-  // The built-in browser's tools: wherever the `pitwall` command's socket is (they use it), unless turned off.
-  const browser = cli && deps.mcpJs && deps.store.state.settings.browserTools !== false
-    ? { command: process.execPath, args: [deps.mcpJs, dir], env: { ELECTRON_RUN_AS_NODE: '1' } }
-    : undefined
+  // The built-in browser's tools, unless turned off: an address in Pitwall, and the session's token to show there
+  // (the `pitwall` command's, so they come with it).
+  const browserUrl = cli && deps.store.state.settings.browserTools !== false ? deps.browserUrl?.(session.id) : undefined
+  const browser = cli && browserUrl ? { url: browserUrl, token: cli.token } : undefined
   const env = buildSessionEnv({
     project,
     session,
@@ -210,11 +210,12 @@ export async function writeSessionFiles(session: Session, deps: StarterDeps): Pr
     // '' until Codex's first SessionStart says which conversation it began.
     await writeFileAtomic(join(dir, 'claude-id'), claudeId + '\n')
     await writeCodexNote(dir, configDir, windows, deps, !!browser)
-    // The launcher passes this as `-c mcp_servers.pitwall-browser=…`: the server, and its tools approved (Codex
-    // would otherwise ask before each one that changes anything).
+    // The launcher passes this as `-c mcp_servers.pitwall-browser=…`: the server, its tools approved (Codex would
+    // otherwise ask before each one that changes anything), and the token by the name of the variable it is in
+    // (PITWALL_CLI_TOKEN, in the session's environment), so it is never on a command line.
     if (browser) {
       await writeFileAtomic(join(dir, 'codex-mcp.toml'),
-        `{command=${tomlString(browser.command)},args=[${browser.args.map(tomlString).join(',')}],env={ELECTRON_RUN_AS_NODE="1"},default_tools_approval_mode="approve"}\n`)
+        `{url=${tomlString(browser.url)},bearer_token_env_var="PITWALL_CLI_TOKEN",default_tools_approval_mode="approve"}\n`)
     } else await rm(join(dir, 'codex-mcp.toml'), { force: true })
     return
   }
@@ -227,9 +228,12 @@ export async function writeSessionFiles(session: Session, deps: StarterDeps): Pr
     // The built-in browser's tools never ask: they only reach the session's own browser.
     ...(browser ? { permissions: { allow: [`mcp__${BROWSER_MCP_NAME}`] } } : {})
   }, null, 2))
-  // The launcher passes this with --mcp-config (beside the user's own MCP servers).
-  if (browser) await writeFileAtomic(join(dir, 'mcp.json'), JSON.stringify({ mcpServers: { [BROWSER_MCP_NAME]: browser } }, null, 2) + '\n')
-  else await rm(join(dir, 'mcp.json'), { force: true })
+  // The launcher passes this with --mcp-config (beside the user's own MCP servers). Owner-only: it holds the token.
+  if (browser) {
+    await writeFileAtomic(join(dir, 'mcp.json'), JSON.stringify({
+      mcpServers: { [BROWSER_MCP_NAME]: { type: 'http', url: browser.url, headers: { Authorization: `Bearer ${browser.token}` } } }
+    }, null, 2) + '\n', 0o600)
+  } else await rm(join(dir, 'mcp.json'), { force: true })
   await writeFileAtomic(join(dir, 'claude-id'), claudeId + '\n')
   // Read by the launcher at every start of Claude (written again here, so it follows the session to a new folder).
   const cont = session.continuedFrom ? continueNote(session) : ''

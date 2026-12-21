@@ -1,7 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { chmod, lstat, rm } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
-import type { BrowserToolReply } from '@shared/browser'
 import type { AppSnapshot, DisplayStatus, SessionView } from '@shared/types'
 import type { SessionManager } from '../sessions/manager'
 import { cliToken, isNamedPipe } from './auth'
@@ -36,11 +35,7 @@ export class CliServer {
   private readonly sockets = new Set<Socket>()
   private readonly idleMs: number
 
-  constructor(private readonly deps: {
-    key: Buffer; socketPath: string; manager: CliManager; now?: () => number; idleMs?: number
-    /** The built-in browser: runs one of a session's browser tools (the MCP server's calls arrive here). */
-    browser?: { call(sessionId: string, tool: string, args: Record<string, unknown>): Promise<BrowserToolReply> }
-  }) {
+  constructor(private readonly deps: { key: Buffer; socketPath: string; manager: CliManager; now?: () => number; idleMs?: number }) {
     this.idleMs = deps.idleMs ?? 10_000
   }
 
@@ -157,15 +152,6 @@ export class CliServer {
         return reply({ ok: true })
       }
       case 'wait': return this.wait(caller, args, reply, onCleanup, c)
-      case 'browser': {
-        // Only ever the caller's own browser: the session is the one its token proved.
-        if (!this.deps.browser) return reply(fail('This Pitwall has no built-in browser.'))
-        const tool = str(args.tool)
-        if (!tool) return reply(fail('No tool named.'))
-        const toolArgs = (args.args && typeof args.args === 'object' && !Array.isArray(args.args) ? args.args : {}) as Record<string, unknown>
-        const r = await this.deps.browser.call(caller.id, tool, toolArgs)
-        return reply({ ok: true, text: r.text, ...(r.image ? { image: r.image } : {}), ...(r.isError ? { isError: true } : {}) })
-      }
       default: return reply(fail(`Unknown command ${String(req.cmd)}.`))
     }
   }

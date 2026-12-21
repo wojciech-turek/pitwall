@@ -43,6 +43,8 @@ interface SessionBrowser {
   notice?: string
   /** Things to tell the agent with its next reply: dialogs, downloads, a reopened browser. */
   notes: string[]
+  /** The dev server was opened for the user once already (or they closed the browser): it isn't opened by itself again. */
+  devOpened?: boolean
   queue: Promise<unknown>
   emitTimer?: NodeJS.Timeout
 }
@@ -410,9 +412,10 @@ export class BrowserManager {
           if (![b.x, b.y, b.width, b.height].every((n) => Number.isFinite(n)) || b.width < 1 || b.height < 1) return { ok: false, error: 'Bad bounds.' }
           sb.bounds = b
           sb.size = { width: Math.max(200, Math.round(b.width)), height: Math.max(150, Math.round(b.height)) }
-          if (!sb.pages.length && !(await this.restore(sb))) {
+          if (!sb.pages.length && !(await this.restore(sb)) && !sb.devOpened) {
+            // The first time the tab is shown with nothing in it: the session's own dev server, if it is up.
             const dev = this.deps.devUrl(id)
-            if (dev && !this.saved[id]) await this.navigate(sb, dev)
+            if (dev) { sb.devOpened = true; await this.navigate(sb, dev, true) }
           }
           this.place(sb)
           this.emit(sb)
@@ -454,7 +457,7 @@ export class BrowserManager {
         }
         case 'devtools': this.cur(sb)?.wc.openDevTools({ mode: 'detach' }); return { ok: true }
         case 'focus': this.cur(sb)?.wc.focus(); return { ok: true }
-        case 'close': this.closeAll(sb, true); return { ok: true }
+        case 'close': sb.devOpened = true; this.closeAll(sb, true); return { ok: true }
         case 'clearData': await this.clearData(sb); return { ok: true }
         case 'dismissNotice': sb.notice = undefined; this.emit(sb); return { ok: true }
       }
@@ -478,6 +481,7 @@ export class BrowserManager {
   }
 
   private async clearData(sb: SessionBrowser): Promise<void> {
+    sb.devOpened = true
     this.closeAll(sb, true)
     const ses = electronSession.fromPartition(sb.partition)
     await ses.clearStorageData()
@@ -538,7 +542,8 @@ export class BrowserManager {
         if (!url) return fail('browser_navigate needs a url.')
         const err = await this.navigate(sb, url)
         this.remember(sb)
-        return err && /Couldn't load|not an address|open here/.test(err) ? { ...this.done(sb, err), isError: true } : this.done(sb, err ?? 'Loaded.')
+        // (Still loading after the wait isn't a failure: the page may well be usable.)
+        return err && !err.startsWith('Still loading') ? { ...this.done(sb, err), isError: true } : this.done(sb, err ?? 'Loaded.')
       }
       case 'browser_close':
         this.closeAll(sb, true)
