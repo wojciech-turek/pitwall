@@ -7,7 +7,6 @@ import {
 } from '@shared/browser'
 import { writeFileAtomic } from '../atomic'
 import { BrowserPage, type NetEntry } from './page'
-import { chromeUserAgent } from './identity'
 import { checkUrl } from './urls'
 
 export interface BrowserDeps {
@@ -120,7 +119,8 @@ export class BrowserManager {
     if (this.configured.has(sb.partition)) return
     this.configured.add(sb.partition)
     const ses = electronSession.fromPartition(sb.partition)
-    ses.setUserAgent(chromeUserAgent(ses.getUserAgent()))
+    // The user agent is left as it is (Chromium's, with Pitwall and Electron named). Calling itself Chrome gets the
+    // browser refused: Google's sign-in and Cloudflare's check both tell that it isn't, and both let the honest one in.
     const allowed = new Set(['clipboard-sanitized-write', 'fullscreen', 'pointerLock'])
     ses.setPermissionRequestHandler((_wc, permission, cb) => cb(allowed.has(permission)))
     ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission))

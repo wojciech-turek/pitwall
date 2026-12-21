@@ -2,6 +2,12 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.8.2] - 2026-12-21
+
+### Fixed
+
+- **Google sign-in in the built-in browser.** Google still refused it with "This browser or app may not be secure". The browser no longer calls itself Chrome at all: it says what it is (Chromium inside Pitwall), which Google's sign-in and Cloudflare's check both accept. A site that only lets in browsers it knows by name may now say the browser isn't supported.
+
 ## [0.8.1] - 2026-12-21
 
 ### Fixed

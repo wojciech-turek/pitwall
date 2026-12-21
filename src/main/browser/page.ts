@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { release } from 'node:os'
-import { app, WebContentsView, type WebContents } from 'electron'
-import { identity, type Identity } from './identity'
+import { WebContentsView, type WebContents } from 'electron'
 import { parseChord, type Chord } from './keys'
 import { renderSnapshot, type AXNode, type Snapshot } from './snapshot'
 
@@ -16,7 +14,6 @@ export interface DialogNote { type: string; message: string; answer: string }
 const KEEP = 200
 const CDP_TIMEOUT_MS = 15_000
 const DIALOG_BINDING = '__pitwallDialog'
-const AUTO_ATTACH = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }
 
 /**
  * Runs in every document before its own scripts. alert/confirm/prompt never open a window (a native box would
@@ -55,7 +52,6 @@ export class BrowserPage {
   private seq = 0
   private closedSaid = false
   private pumping = false
-  private identity: Identity | null = null
 
   constructor(readonly view: WebContentsView, private readonly hooks: PageHooks) {
     this.wc = view.webContents
@@ -68,10 +64,7 @@ export class BrowserPage {
     wc.on('render-process-gone', () => { this.crashed = true; hooks.changed() })
     // Leaving a page that asks "are you sure?" never opens a box: it leaves.
     wc.on('will-prevent-unload', (e) => e.preventDefault())
-    wc.debugger.on('message', (_e, method, params, sessionId) => {
-      if (method === 'Target.attachedToTarget') void this.child(String((params as { sessionId?: string }).sessionId ?? ''))
-      else if (!sessionId) this.event(method, params as Record<string, unknown>) // a frame's own session reports nothing we read
-    })
+    wc.debugger.on('message', (_e, method, params) => this.event(method, params as Record<string, unknown>))
   }
 
   private saidClosed(): void {
@@ -90,27 +83,10 @@ export class BrowserPage {
     await this.cdp('Log.enable').catch(() => undefined)
     // The page believes it has the keyboard even when nobody is looking at it, so typing and focus handlers work.
     await this.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => undefined)
-    // Says "Chrome" in the brand list too (see identity.ts), here and in every frame from another site.
-    this.identity = identity(app.userAgentFallback, process.versions.chrome, process.platform, process.arch, process.platform === 'darwin' ? process.getSystemVersion() : release())
-    await this.cdp('Emulation.setUserAgentOverride', { ...this.identity }).catch(() => undefined)
-    await this.cdp('Target.setAutoAttach', AUTO_ATTACH).catch(() => undefined)
     await this.cdp('Runtime.addBinding', { name: DIALOG_BINDING })
     await this.cdp('Page.addScriptToEvaluateOnNewDocument', { source: DIALOG_SCRIPT })
     // The document already there (a pop-up's first one) gets it too.
     await this.cdp('Runtime.evaluate', { expression: DIALOG_SCRIPT }).catch(() => undefined)
-  }
-
-  /**
-   * A frame from another site (or a worker) is a target of its own, which the page's identity doesn't reach: it gets
-   * the same one before its first script runs. It waits for us, so it is always let go, whatever fails.
-   */
-  private async child(sessionId: string): Promise<void> {
-    if (!sessionId || this.wc.isDestroyed()) return
-    const send = (method: string, params: Record<string, unknown>): Promise<unknown> =>
-      this.wc.debugger.sendCommand(method, params, sessionId).catch(() => undefined)
-    if (this.identity) await send('Emulation.setUserAgentOverride', { ...this.identity })
-    await send('Target.setAutoAttach', AUTO_ATTACH)
-    await send('Runtime.runIfWaitingForDebugger', {})
   }
 
   get alive(): boolean { return !this.wc.isDestroyed() }

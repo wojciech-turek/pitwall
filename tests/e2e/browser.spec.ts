@@ -154,17 +154,15 @@ test('the agent drives the browser while the user looks at another tab', async (
 
   await mcp(aId, 'browser_type', { ref: refOf(snap, /textbox/), text: 'Ada Lovelace' })
   expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('name').value" })).text).toContain('Ada Lovelace')
-  // It says "Chrome" in the user agent and in the brand list alike, in the page and in a frame from another site: a
-  // browser that says it in one only is turned away by bot checks (Cloudflare, Google sign-in).
-  const who = (await mcp(aId, 'browser_evaluate', { function: `() => ${WHO}` })).text
-  expect(who).toMatch(/Chrome\/\d+\.0\.0\.0 Safari\/537\.36 \| .*Google Chrome/)
-  expect(who).not.toMatch(/Electron|Pitwall/i)
-  const inFrame = (await mcp(aId, 'browser_evaluate', { function: `() => new Promise((done) => {
+  // It says what it is, the same in the user agent and the brand list, in the page and in a frame from another site.
+  // Calling itself Chrome in either is what Google's sign-in and Cloudflare's check refuse.
+  const honest = /Chrome\/[\d.]+ Electron\/[\d.]+ Safari\/537\.36 \| (?!.*Google Chrome).*Chromium/
+  expect((await mcp(aId, 'browser_evaluate', { function: `() => ${WHO}` })).text).toMatch(honest)
+  // (An async function's result is waited for.)
+  expect((await mcp(aId, 'browser_evaluate', { function: `() => new Promise((done) => {
     addEventListener('message', (m) => { if (typeof m.data === 'string') done(m.data) })
     const f = document.createElement('iframe'); f.src = '${base.replace('127.0.0.1', 'localhost')}/who'; document.body.append(f)
-  })` })).text
-  expect(inFrame).toMatch(/Chrome\/\d+\.0\.0\.0 Safari\/537\.36 \| .*Google Chrome/)
-  expect(inFrame).not.toMatch(/Electron|Pitwall/i)
+  })` })).text).toMatch(honest)
 
   await mcp(aId, 'browser_type', { ref: refOf(snap, /textbox/), text: 'Grace' })
   expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('name').value" })).text).toMatch(/^Grace/)
