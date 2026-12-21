@@ -2,6 +2,27 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [Unreleased]
+
+### Added
+
+- **A built-in browser in every session, on macOS and Windows.** Sessions have a **Browser** tab beside Claude and Shell. It is Pitwall's own Chromium: there is nothing to install, no Chrome and no extension.
+  - **The agent can use it.** Claude Code and Codex get browser tools without any setup: open a page, read it, click, type, press keys, choose options, upload files, scroll, take screenshots, run JavaScript, and read the console and network requests with their headers and bodies. The tools don't ask for permission; they only reach the session's own browser.
+  - **You can watch and use it.** The tab has an address bar, back, forward and reload. A dot on the tab shows when the agent is using the browser. The agent's work never switches you to the tab, and it carries on while you look at another tab or session.
+  - **Each session has its own cookies and logins**, so sessions testing the same app on localhost don't sign each other out. They are kept through archive and resume, and deleted 30 days after the session is archived.
+  - **It uses memory only when used.** Nothing runs until the tab or a tool is used. A browser that is neither on screen nor used for 15 minutes is closed and reopens on its page when needed. The agent can close it or wipe its data, and so can you from the tab's ⋯ menu (**Close browser**, which says how much memory it frees, and **Clear browsing data…**).
+  - **New windows become tabs** inside the Browser tab (up to 8), so sign-in pop-ups work. **Open DevTools** is in the ⋯ menu.
+  - **Page dialogs never block.** `alert`, `confirm` and `prompt` are answered at once (OK by default) and shown in a bar above the page; the agent is told, and can choose the answer to the next one.
+  - The Server tab's **Open localhost** button now opens the dev server in the Browser tab.
+  - **Let agents use the built-in browser** in Settings turns the tools off and leaves the tab.
+  - Sessions that were already running get the tools the next time their agent starts (exit it and press Enter).
+  - Limits: on macOS a page that is off screen animates slowly (its timers and network run at full speed); pages inside frames from another site aren't in the page's text tree; DevTools opens in its own window; an agent started while Pitwall is closed has no browser tools until it is restarted.
+- **The `pitwall` command on Windows.** Agents in a Windows session can now start helper sessions too: `pitwall new`, `list`, `status`, `wait` and `send` work in Claude and Codex sessions and in the Shell tab, as on macOS.
+  - It works from Git Bash (where Claude Code runs its commands), PowerShell and cmd.
+  - In PowerShell and cmd the command is a batch file, so a first prompt with line breaks, quotes or characters like `&`, `|` and `%` should go in a file: `pitwall new "<title>" --prompt-file <path>`. Agents are told this. Git Bash has no such limit.
+  - Sessions that were already running pick it up the next time their agent starts (exit it and press Enter, or restart Pitwall after the update).
+  - **Let agents start sessions with the pitwall command** in Settings turns it off, as on macOS.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

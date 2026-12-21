@@ -18,6 +18,7 @@
  *   Claude's is, and Codex starts without Pitwall's hooks when it doesn't run;
  * - a first prompt (initial-prompt.txt: the handoff when a session switches agent) goes to the agent once, whether it
  *   starts a conversation or resumes one, and is kept for the next start if the agent never began;
+ * - the `pitwall` command's folder (PITWALL_CLI_DIR) goes first on PATH, for the agent and the Shell tab;
  * - when Claude exits: "Press Enter to resume.", and Enter relaunches it. End of input (Ctrl+D) or Ctrl+C at that
  *   prompt ends the terminal, as they end the script's `read`.
  * Beyond the script: what it prints that matters (signed out of GitHub, setup failed, couldn't resume) is also logged
@@ -423,9 +424,11 @@ export class Launcher {
   private codexFlags(env: Record<string, string>, withHooks: boolean): string[] {
     const hooks = withHooks ? readIfAny(this.file('codex-hooks.toml')).trim() : ''
     const note = readIfAny(this.file('codex-note.toml')).trim()
+    const mcp = readIfAny(this.file('codex-mcp.toml')).trim()
     return [
       '--no-daemon', ...(hooks ? ['-c', `hooks=${hooks}`] : []), '-c', 'check_for_update_on_startup=false',
       ...(note ? ['-c', `developer_instructions=${note}`] : []),
+      ...(mcp ? ['-c', `mcp_servers.pitwall-browser=${mcp}`] : []),
       ...(env.PITWALL_BYPASS_PERMISSIONS ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
     ]
   }
@@ -453,7 +456,10 @@ export class Launcher {
     // A session started in bypass: Claude forgets the mode on --resume, so it's given at every start (as the script).
     // Its exact name only: on Windows a project variable spelled another way must not turn it on.
     const bypass = env.PITWALL_BYPASS_PERMISSIONS ? ['--permission-mode', 'bypassPermissions'] : []
-    const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : []), ...bypass]
+    // The built-in browser's tools (mcp.json is there unless they're off in Settings), as the script.
+    const mcp = this.file('mcp.json')
+    const flags = [...(existsSync(cont) ? ['--system-prompt-snapshot', 'off'] : []), ...(note ? ['--append-system-prompt-file', note] : []),
+      ...(existsSync(mcp) ? ['--mcp-config', mcp] : []), ...bypass]
     // After "--", so a prompt starting with a dash (a markdown bullet) is never read as an option.
     return this.run(this.claudeBin(env), [...args, ...flags, ...(prompt ? ['--', prompt] : [])], env)
   }
@@ -580,6 +586,19 @@ export class Launcher {
    * token variables never stand in for the project's account (gh prefers them, even for `gh auth token`).
    */
   private async launchEnv(): Promise<Record<string, string>> {
+    return this.withCommand(await this.identityEnv())
+  }
+
+  /** The `pitwall` command's folder first on PATH, as the scripts put it (a fresh environment per launch: it never stacks). */
+  private withCommand(env: Record<string, string>): Record<string, string> {
+    const { platform } = this.o
+    const dir = envValue(env, 'PITWALL_CLI_DIR', platform)
+    if (!dir) return env
+    const path = envValue(env, 'PATH', platform)
+    return mergeEnv(env, { PATH: path ? `${dir}${platform === 'win32' ? ';' : ':'}${path}` : dir }, platform)
+  }
+
+  private async identityEnv(): Promise<Record<string, string>> {
     const { platform } = this.o
     const session = this.readSessionEnv()
     const account = session.PITWALL_GH_ACCOUNT

@@ -3,6 +3,8 @@ import type {
   StartProgress, StartResult, StrayWorktree, SubProject, TermKind, UpdateState
 } from './types'
 
+import type { BrowserAction, BrowserActionResult, BrowserState } from './browser'
+
 export interface ProjectInput { name: string; identity: GitIdentity; extraEnv: EnvVar[] }
 
 export type AddFolderResult =
@@ -157,6 +159,11 @@ export interface PitwallApi {
   checkForUpdates(): Promise<UpdateState>
   onUpdateState(cb: (s: UpdateState) => void): () => void
   onMenuCommand(cb: (c: MenuCommand) => void): () => void
+  /** The built-in browser of a session: show or hide it, load an address, close it, … */
+  browser(sessionId: string, action: BrowserAction): Promise<BrowserActionResult>
+  /** Every session's browser as it is now (sessions without one are left out). */
+  getBrowserStates(): Promise<Record<string, BrowserState>>
+  onBrowserState(cb: (sessionId: string, state: BrowserState) => void): () => void
   /** Absolute path of a dropped file ('' if it has none). Synchronous, preload-only. */
   pathForFile(file: File): string
   /** The OS (process.platform): shortcut labels, paths and the title bar differ on Windows. */
@@ -234,6 +241,8 @@ export const IPC = {
   appInfo: 'pitwall:appInfo',
   getUpdateState: 'pitwall:getUpdateState',
   checkForUpdates: 'pitwall:checkForUpdates',
+  browser: 'pitwall:browser',
+  getBrowserStates: 'pitwall:getBrowserStates',
   // main -> renderer
   snapshot: 'pitwall:snapshot',
   startProgress: 'pitwall:startProgress',
@@ -245,5 +254,6 @@ export const IPC = {
   accounts: 'pitwall:accounts',
   termRestart: 'pitwall:termRestart',
   systemStats: 'pitwall:systemStats',
-  updateState: 'pitwall:updateState'
+  updateState: 'pitwall:updateState',
+  browserState: 'pitwall:browserState'
 } as const

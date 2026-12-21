@@ -139,7 +139,7 @@ export function buildSessionEnv(input: {
   codexHome?: string
   /** Windows, a Codex session: the hook's cmd.exe command line, which Codex's hook command (%PITWALL_CODEX_HOOK%) runs. */
   codexHookLine?: string
-  /** The `pitwall` command (not on Windows): its socket, this session's token, the Node and client that run it, its bin dir. */
+  /** The `pitwall` command: its socket (a named pipe on Windows), this session's token, the Node and client that run it, its bin dir. */
   cli?: { socket: string; token: string; node: string; js: string; dir: string }
   home: string
   platform?: NodeJS.Platform

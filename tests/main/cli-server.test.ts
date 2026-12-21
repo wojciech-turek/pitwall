@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { SessionBackend } from '../../src/main/backend'
-import { cliSocketPath, cliToken, loadCliKey } from '../../src/main/cli/auth'
+import { cliSocketPath, cliToken, isNamedPipe, loadCliKey } from '../../src/main/cli/auth'
 import { CliServer, type CliManager } from '../../src/main/cli/server'
 import { exec } from '../../src/main/exec'
 import { GitClient } from '../../src/main/git'
@@ -13,6 +13,7 @@ import { appendEvent } from '../../src/main/hooks/events'
 import { eventsFile, resolvePaths, sessionDir, type AppPaths } from '../../src/main/paths'
 import { SessionManager } from '../../src/main/sessions/manager'
 import { KeyedMutex } from '../../src/main/sessions/mutex'
+import { WINDOWS } from '../helpers/processes'
 import { Store } from '../../src/main/store'
 import type { AppSnapshot, DisplayStatus, HookEvent, NewSessionInput, Session, SessionView, StartResult } from '../../src/shared/types'
 
@@ -86,7 +87,7 @@ function call(session: string, cmd: string, args: object = {}, token = cliToken(
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'pwcli-'))
-  sock = join(dir, 'cli.sock')
+  sock = cliSocketPath(dir) // Windows: a named pipe of this test's own
   mgr = new FakeManager()
   mgr.sessions = [view('me'), view('kid', { createdBy: 'me', status: 'read', lastMessage: 'done it' }), view('other', { subProjectId: 'sp_2' })]
 })
@@ -113,7 +114,7 @@ describe('auth', () => {
     expect(k2.equals(k)).toBe(false)
     expect((await loadCliKey(f)).equals(k2)).toBe(true)
   })
-  test('loadCliKey never replaces a key it cannot read: an unreadable file or a folder in the way throws, the key stays', async () => {
+  test.skipIf(WINDOWS)('loadCliKey never replaces a key it cannot read: an unreadable file or a folder in the way throws, the key stays', async () => {
     const f = join(dir, 'cli.key')
     const k = await loadCliKey(f)
     await chmod(f, 0o000)
@@ -129,18 +130,29 @@ describe('auth', () => {
   })
 
   test('cliSocketPath is in the data dir, or a short temp path when that is too long', () => {
-    expect(cliSocketPath('/a/b')).toBe('/a/b/cli.sock')
+    expect(cliSocketPath('/a/b', 'darwin')).toBe(join('/a/b', 'cli.sock'))
     const long = '/' + 'x'.repeat(120)
-    const p = cliSocketPath(long)
-    expect(p).toBe(cliSocketPath(long))
+    const p = cliSocketPath(long, 'darwin')
+    expect(p).toBe(cliSocketPath(long, 'darwin'))
     expect(p).not.toContain('xxxx')
     expect(Buffer.byteLength(p)).toBeLessThan(100)
     expect(p).toMatch(/pitwall-[0-9a-f]{12}\.sock$/)
+    expect(isNamedPipe(p)).toBe(false)
+    expect(cliSocketPath('/a/b')).toBe(cliSocketPath('/a/b', process.platform))
+  })
+
+  test('Windows: a named pipe per data dir, whatever the case and length of its path', () => {
+    const a = cliSocketPath('C:\\Users\\Zoë\\AppData\\Roaming\\pitwall', 'win32')
+    expect(a).toMatch(/^\\\\\.\\pipe\\pitwall-cli-[0-9a-f]{16}$/)
+    expect(isNamedPipe(a)).toBe(true)
+    expect(cliSocketPath('c:\\users\\zoë\\appdata\\roaming\\PITWALL', 'win32')).toBe(a)
+    expect(cliSocketPath('C:\\Users\\Zoë\\AppData\\Roaming\\pitwall-dev', 'win32')).not.toBe(a)
+    expect(cliSocketPath('C:\\' + 'x'.repeat(300), 'win32').length).toBe(a.length)
   })
 })
 
 describe('server', () => {
-  test('a stale socket is replaced, and the new socket is 0600', async () => {
+  test.skipIf(WINDOWS)('a stale socket is replaced, and the new socket is 0600', async () => {
     // A process that listens and dies without closing leaves the socket file behind, like a crash.
     execFileSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(sock)}, () => process.exit(0))`])
     expect((await stat(sock)).isSocket()).toBe(true)
@@ -149,14 +161,31 @@ describe('server', () => {
     expect(await call('me', 'list')).toMatchObject({ ok: true })
   })
 
-  test('a regular file in the way survives and start rejects', async () => {
+  test.skipIf(WINDOWS)('a regular file in the way survives and start rejects', async () => {
     await writeFile(sock, 'precious')
     server = new CliServer({ key: KEY, socketPath: sock, manager: mgr })
     await expect(server.start()).rejects.toThrow(`Something that isn't a socket is in the way at ${sock}.`)
     expect(await readFile(sock, 'utf8')).toBe('precious')
   })
 
-  test('a symlink in the way is left alone', async () => {
+  test.runIf(WINDOWS)('Windows: the pipe goes with its server, and a new server takes the same name at once', async () => {
+    await boot()
+    expect(await call('me', 'list')).toMatchObject({ ok: true })
+    await server.stop()
+    await expect(call('me', 'list')).rejects.toThrow()
+    await boot()
+    expect(await call('me', 'list')).toMatchObject({ ok: true })
+  })
+
+  test.runIf(WINDOWS)('Windows: a second server on the same pipe is refused, and the first keeps answering', async () => {
+    await boot()
+    const second = new CliServer({ key: KEY, socketPath: sock, manager: mgr })
+    await expect(second.start()).rejects.toThrow()
+    await second.stop()
+    expect(await call('me', 'list')).toMatchObject({ ok: true })
+  })
+
+  test.skipIf(WINDOWS)('a symlink in the way is left alone', async () => {
     const target = join(dir, 'target.txt')
     await writeFile(target, 'keep')
     await symlink(target, sock)

@@ -1,8 +1,9 @@
 /**
- * The `pitwall` command a session runs (through resources/cli/pitwall): asks the running Pitwall, over the unix socket
- * in $PITWALL_CLI_SOCKET, to start, list, watch and message sessions. Runs under Node inside the app's asar, so it
+ * The `pitwall` command a session runs (through resources/cli/pitwall, or pitwall.cmd on Windows): asks the running
+ * Pitwall, over the unix socket (on Windows the named pipe) in $PITWALL_CLI_SOCKET, to start, list, watch and message sessions. Runs under Node inside the app's asar, so it
  * imports only Node built-ins (no @shared, no other module): nothing but this file is bundled into it.
  */
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 
@@ -134,6 +135,26 @@ export function render(cmd: string, r: Reply & { ok: true }): { out: string; err
   }
 }
 
+/**
+ * A --prompt-file path as Node can open it. In Git Bash on Windows an agent writes `/c/Users/me/p.txt` or `/tmp/p.txt`:
+ * the wrapper turns off the shell's rewriting of arguments (it would rewrite a prompt like "/review" too), so the
+ * path is translated here, by Git Bash's own cygpath, or for a plain drive path without it. Elsewhere: as given.
+ */
+export function promptPath(
+  file: string, platform: NodeJS.Platform = process.platform,
+  cygpath: (p: string) => string = (p) => execFileSync('cygpath', ['-w', '--', p], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
+): string {
+  if (platform !== 'win32' || !file.startsWith('/') || file.startsWith('//')) return file
+  try {
+    const w = cygpath(file).trim()
+    if (w) return w
+  } catch {
+    // no cygpath (PowerShell, cmd): only a drive path can be told
+  }
+  const drive = /^\/([A-Za-z])(\/.*)?$/.exec(file)
+  return drive ? `${drive[1].toUpperCase()}:${(drive[2] ?? '/').replace(/\//g, '\\')}` : file
+}
+
 /** One JSON line out, one back, then the server ends the connection. */
 function request(socket: string, line: string): Promise<Reply> {
   return new Promise((resolve, reject) => {
@@ -165,7 +186,7 @@ async function main(argv: string[]): Promise<number> {
   const { PITWALL_SESSION_ID: session, PITWALL_CLI_SOCKET: socket, PITWALL_CLI_TOKEN: token } = process.env
   if (!session || !socket || !token) { process.stderr.write('pitwall: run this inside a Pitwall session.\n'); return 2 }
   try {
-    if (p.promptFile !== undefined) p.request.args.prompt = readFileSync(p.promptFile, 'utf8')
+    if (p.promptFile !== undefined) p.request.args.prompt = readFileSync(promptPath(p.promptFile), 'utf8')
     const r = await request(socket, JSON.stringify({ v: 1, session, token, cmd: p.request.cmd, args: p.request.args }))
     if (p.json) {
       process.stdout.write(JSON.stringify(r) + '\n')
