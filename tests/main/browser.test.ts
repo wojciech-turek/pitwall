@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { parseChord } from '../../src/main/browser/keys'
 import { renderSnapshot, type AXNode } from '../../src/main/browser/snapshot'
 import { checkUrl } from '../../src/main/browser/urls'
+import { chromeUserAgent, identity } from '../../src/main/browser/identity'
 import { BrowserHttp } from '../../src/main/browser/http'
 import { cliToken } from '../../src/main/cli/auth'
 import { handleMcp, TOOLS } from '../../src/shared/browser-mcp'
@@ -54,6 +55,26 @@ describe('checkUrl (what the browser will open)', () => {
     expect(bad(pathToFileURL(outside).href)).toContain("session's folder")
     expect(bad(pathToFileURL(join(root, '..', 'other', 'x.html')).href)).toContain("session's folder")
     expect(bad(pathToFileURL(root + '-evil/x.html').href)).toContain("session's folder")
+  })
+})
+
+describe('identity (what the browser tells sites it is)', () => {
+  const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Pitwall/0.8.0 Chrome/156.0.8078.49 Electron/45.1.0 Safari/537.36'
+  test("the user agent is Chrome's own: no app name, no Electron, the major version only", () => {
+    expect(chromeUserAgent(UA)).toBe('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36')
+    expect(chromeUserAgent('something else')).toBe('something else')
+  })
+  test('the brand list says Google Chrome with the same version as the user agent', () => {
+    const id = identity(UA, '156.0.8078.49', 'darwin', 'arm64', '15.6.1')
+    expect(id.userAgent).toContain('Chrome/156.0.0.0')
+    expect(id.userAgentMetadata.brands).toContainEqual({ brand: 'Google Chrome', version: '156' })
+    expect(id.userAgentMetadata.fullVersionList).toContainEqual({ brand: 'Google Chrome', version: '156.0.8078.49' })
+    expect(id.userAgentMetadata).toMatchObject({ platform: 'macOS', platformVersion: '15.6.1', architecture: 'arm', bitness: '64', mobile: false })
+  })
+  test('Windows 11 is 15.0.0 and Windows 10 is 10.0.0, as Chrome reports them', () => {
+    expect(identity(UA, '156.0.8078.49', 'win32', 'x64', '10.0.22631').userAgentMetadata).toMatchObject({ platform: 'Windows', platformVersion: '15.0.0', architecture: 'x86' })
+    expect(identity(UA, '156.0.8078.49', 'win32', 'arm64', '10.0.19045').userAgentMetadata).toMatchObject({ platform: 'Windows', platformVersion: '10.0.0', architecture: 'arm' })
+    expect(identity(UA, '156.0.8078.49', 'linux', 'x64', '6.8.0').userAgentMetadata).toMatchObject({ platform: 'Linux', platformVersion: '' })
   })
 })
 

@@ -33,15 +33,19 @@ const PAGE = `<!doctype html><html><head><title>Fixture shop</title></head><body
   fetch('/api/data').then((r) => r.json()).then((d) => { document.body.dataset.api = d.magic })
 </script></body></html>`
 
+/** What a page reads to tell which browser it is in. */
+const WHO = "navigator.userAgent + ' | ' + navigator.userAgentData.brands.map((b) => b.brand).join(',')"
+
 test.beforeAll(async () => {
   e = await makeE2eEnv()
   server = createServer((req, res) => {
     if (req.url === '/api/data') { res.setHeader('content-type', 'application/json'); res.end('{"magic":"api-magic-7"}'); return }
+    if (req.url === '/who') { res.setHeader('content-type', 'text/html'); res.end(`<!doctype html><script>parent.postMessage(${WHO}, '*')</script>`); return }
     if (req.url === '/second') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>Second page</title><h1>Second page</h1>'); return }
     res.setHeader('content-type', 'text/html')
     res.end(PAGE)
   })
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+  await new Promise<void>((r) => server.listen(0, () => r()))
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
 test.afterAll(async () => {
@@ -150,6 +154,18 @@ test('the agent drives the browser while the user looks at another tab', async (
 
   await mcp(aId, 'browser_type', { ref: refOf(snap, /textbox/), text: 'Ada Lovelace' })
   expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('name').value" })).text).toContain('Ada Lovelace')
+  // It says "Chrome" in the user agent and in the brand list alike, in the page and in a frame from another site: a
+  // browser that says it in one only is turned away by bot checks (Cloudflare, Google sign-in).
+  const who = (await mcp(aId, 'browser_evaluate', { function: `() => ${WHO}` })).text
+  expect(who).toMatch(/Chrome\/\d+\.0\.0\.0 Safari\/537\.36 \| .*Google Chrome/)
+  expect(who).not.toMatch(/Electron|Pitwall/i)
+  const inFrame = (await mcp(aId, 'browser_evaluate', { function: `() => new Promise((done) => {
+    addEventListener('message', (m) => { if (typeof m.data === 'string') done(m.data) })
+    const f = document.createElement('iframe'); f.src = '${base.replace('127.0.0.1', 'localhost')}/who'; document.body.append(f)
+  })` })).text
+  expect(inFrame).toMatch(/Chrome\/\d+\.0\.0\.0 Safari\/537\.36 \| .*Google Chrome/)
+  expect(inFrame).not.toMatch(/Electron|Pitwall/i)
+
   await mcp(aId, 'browser_type', { ref: refOf(snap, /textbox/), text: 'Grace' })
   expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('name').value" })).text).toMatch(/^Grace/)
 

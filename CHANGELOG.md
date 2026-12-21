@@ -2,6 +2,13 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.8.1] - 2026-12-21
+
+### Fixed
+
+- **The built-in browser was turned away by sites that check for bots.** Cloudflare's "Verifying you are human" never finished (vinted.pl, for one), and Google refused sign-in with "This browser or app may not be secure". The browser called itself Chrome in its user agent but not in its brand list; it now says the same in both, in pages and in frames from other sites.
+- The agent's `browser_evaluate` now waits for an async function's result instead of returning `{}`.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

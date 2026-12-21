@@ -7,6 +7,7 @@ import {
 } from '@shared/browser'
 import { writeFileAtomic } from '../atomic'
 import { BrowserPage, type NetEntry } from './page'
+import { chromeUserAgent } from './identity'
 import { checkUrl } from './urls'
 
 export interface BrowserDeps {
@@ -65,13 +66,6 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' && Number
 const cut = (s: string, max = TEXT_MAX): string => (s.length > max ? s.slice(0, max) + `\n… (cut at ${max} characters of ${s.length})` : s)
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
-
-/** A plain Chrome user agent: sites that turn away "Electron" or an unknown app name let it in. */
-export function chromeUserAgent(ua: string): string {
-  const chrome = /Chrome\/[\d.]+/.exec(ua)?.[0]
-  const head = /^(.*?\(KHTML, like Gecko\))/.exec(ua)?.[1]
-  return chrome && head ? `${head} ${chrome} Safari/537.36` : ua
-}
 
 /**
  * Every session's built-in browser. A session has none until its Browser tab is used or its agent calls a tool: then
@@ -771,7 +765,8 @@ export class BrowserManager {
           out = v === undefined ? 'undefined' : JSON.stringify(v, null, 2)
         } else {
           const isFn = /^\s*(async\s+)?(function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/.test(fn)
-          const r = await page.evaluate(isFn ? `(${fn})()` : fn)
+          // (Top-level await: in the console's mode a promise is only waited for when the expression awaits it.)
+          const r = await page.evaluate(isFn ? `await (${fn})()` : fn)
           if (r.error) return { ...this.done(sb, `The page threw: ${cut(r.error, 4000)}`), isError: true }
           out = r.value !== undefined ? (typeof r.value === 'string' ? r.value : JSON.stringify(r.value, null, 2)) : r.description ?? String(r.type ?? 'undefined')
         }
