@@ -326,10 +326,12 @@ export class BrowserPage {
   }
 
   /** A PNG (base64) of the viewport, the whole page, or one rectangle; `scale` makes the image smaller than the CSS pixels. */
-  async screenshot(clip: { x: number; y: number; width: number; height: number } | null, scale: number, beyondViewport = false): Promise<string> {
+  async screenshot(
+    clip: { x: number; y: number; width: number; height: number } | null, scale: number, beyondViewport = false, timeoutMs = 20_000, fromSurface = true
+  ): Promise<string> {
     const r = await this.cdp<{ data: string }>('Page.captureScreenshot', {
-      format: 'png', captureBeyondViewport: beyondViewport, ...(clip ? { clip: { ...clip, scale } } : {})
-    }, 20_000)
+      format: 'png', captureBeyondViewport: beyondViewport, ...(fromSurface ? {} : { fromSurface: false }), ...(clip ? { clip: { ...clip, scale } } : {})
+    }, timeoutMs)
     return r.data
   }
 

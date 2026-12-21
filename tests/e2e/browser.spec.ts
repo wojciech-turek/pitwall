@@ -78,7 +78,9 @@ const browserPages = (): Promise<number> => app!.evaluate(({ webContents, Browse
   return webContents.getAllWebContents().filter((w) => !own.has(w.id) && !w.getURL().startsWith('devtools:')).length
 })
 /** Native views drawn in the window right now. */
-const viewsOnScreen = (): Promise<number> => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length)
+const viewsOnScreen = (): Promise<number> => app!.evaluate(({ BrowserWindow }) =>
+  // The app's own window: the one showing its page (an invisible helper window for off-screen screenshots shows none).
+  BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() !== '')!.contentView.children.length)
 
 /** Clicks the app menu's item with this accelerator (a real key press never reaches a quiet test window's menu). */
 const menu = (accel: string): Promise<void> => app!.evaluate(({ Menu }, a) => {
@@ -106,7 +108,7 @@ async function startSession(title: string): Promise<string> {
 }
 
 test('every session has a Browser tab; nothing runs until it is used; the agent gets the tools', async () => {
-  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh' }))
+  ;({ app, page } = await launchApp({ ...e.env, SHELL: '/bin/sh', PITWALL_BROWSER_DEBUG: '1' }))
   await page.getByTestId('create-first-project').click()
   await page.getByTestId('project-name-input').fill('Acme')
   await page.getByTestId('git-name-input').fill('Jane Doe')
@@ -155,6 +157,8 @@ test('the agent drives the browser while the user looks at another tab', async (
   expect((await mcp(aId, 'browser_evaluate', { function: "() => document.getElementById('size').value" })).text).toMatch(/^l\b/)
 
   const shot = await mcp(aId, 'browser_take_screenshot')
+  console.log(`[browser.spec] off-screen screenshot: ${shot.text.replace(/\n+/g, ' | ')}`)
+  expect(shot.text).toContain('Screenshot of')
   expect(shot.image).toBeTruthy()
   const png = Buffer.from(shot.image!, 'base64')
   expect(png.subarray(1, 4).toString()).toBe('PNG')

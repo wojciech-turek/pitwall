@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join } from 'node:path'
-import { app, session as electronSession, WebContentsView, type BrowserWindow } from 'electron'
+import { app, BrowserWindow, session as electronSession, WebContentsView } from 'electron'
 import {
   EMPTY_BROWSER, MAX_BROWSER_PAGES, type BrowserAction, type BrowserActionResult, type BrowserBounds, type BrowserState, type BrowserToolReply
 } from '@shared/browser'
@@ -88,6 +88,10 @@ export class BrowserManager {
   private readonly idleTimer: NodeJS.Timeout
   private readonly idleMs: number
   private disposed = false
+  /** An invisible window a page nobody sees is put in for a screenshot, where the platform paints nothing otherwise (Windows). */
+  private stage: BrowserWindow | null = null
+  /** Learned on the first screenshot of an unseen page: this platform needs the stage for them. (The variable: tests.) */
+  private needsStage = process.env.PITWALL_BROWSER_STAGE === '1'
 
   constructor(private readonly deps: BrowserDeps) {
     this.stateFile = join(deps.dataDir, 'browser.json')
@@ -306,6 +310,70 @@ export class BrowserManager {
   /** The window is going away: nothing is on screen any more. */
   hideAll(): void {
     for (const sb of this.browsers.values()) { sb.bounds = null; this.place(sb) }
+    this.closeStage() // it must never be the app's last window
+  }
+
+  private closeStage(): void {
+    const w = this.stage
+    this.stage = null
+    if (w && !w.isDestroyed()) w.destroy()
+  }
+
+  private stageWindow(size: { width: number; height: number }): BrowserWindow {
+    if (!this.stage || this.stage.isDestroyed()) {
+      // Shown (so its contents are painted) but never seen, focused, clicked or listed: fully transparent.
+      const w = new BrowserWindow({
+        width: size.width, height: size.height, show: false, frame: false, opacity: 0, skipTaskbar: true, focusable: false,
+        resizable: false, minimizable: false, maximizable: false, hasShadow: false, title: '',
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      })
+      w.setIgnoreMouseEvents(true)
+      w.showInactive()
+      this.stage = w
+    }
+    this.stage.setContentSize(size.width, size.height)
+    return this.stage
+  }
+
+  /**
+   * A screenshot of the page (PNG, base64). A page drawn in the window, or on a platform that paints pages nobody
+   * sees (macOS), is captured where it is. Elsewhere (Windows) an unseen page never yields a frame, so it is put
+   * in an invisible window for the shot.
+   */
+  private async shoot(sb: SessionBrowser, page: BrowserPage, clip: { x: number; y: number; width: number; height: number }, scale: number, beyond: boolean): Promise<{ data: string; how: string }> {
+    const onScreen = this.attached.has(page)
+    if (onScreen || !this.needsStage) {
+      try {
+        return { data: await page.screenshot(clip, scale, beyond, onScreen ? 20_000 : 4000), how: 'direct' }
+      } catch (e) {
+        if (onScreen) throw e
+      }
+    }
+    const stage = this.stageWindow(sb.size)
+    stage.contentView.addChildView(page.view)
+    page.view.setBounds({ x: 0, y: 0, ...sb.size })
+    const tried: string[] = []
+    try {
+      await sleep(60)
+      for (const [how, shot] of [
+        ['stage', () => page.screenshot(clip, scale, beyond, 6000)],
+        ['stage, from the view', () => page.screenshot(clip, scale, beyond, 6000, false)]
+      ] as const) {
+        try {
+          const data = await shot()
+          this.needsStage = true
+          return { data, how }
+        } catch (e) {
+          tried.push(`${how}: ${errText(e)}`)
+        }
+      }
+      throw new Error(`Couldn't take a screenshot of a page that isn't on screen (${tried.join('; ')}). The other tools still work; ask the user to open the Browser tab if you need to see the page.`)
+    } finally {
+      try { if (!stage.isDestroyed()) stage.contentView.removeChildView(page.view) } catch { /* window gone */ }
+      // Back where it belongs: in the window if its tab came on screen meanwhile, else nowhere.
+      this.attached.delete(page)
+      this.place(sb)
+    }
   }
 
   dispose(): void {
@@ -320,6 +388,7 @@ export class BrowserManager {
     }
     clearTimeout(this.saveTimer)
     this.saveNow()
+    this.closeStage()
   }
 
   // ---- what is remembered across closes and restarts ----
@@ -829,7 +898,8 @@ export class BrowserManager {
     } else clip = { x: 0, y: 0, width: vp.width, height: vp.height }
     if (clip.width < 1 || clip.height < 1) return fail('The page has no size yet.')
     const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(clip.width, clip.height))
-    const data = await page.screenshot(clip, scale, beyond)
+    const { data, how } = await this.shoot(sb, page, clip, scale, beyond)
+    if (how !== 'direct' && process.env.PITWALL_BROWSER_DEBUG) sb.notes.push(`screenshot taken through the ${how}`)
     const w = Math.round(clip.width * scale), h = Math.round(clip.height * scale)
     const coords = ref || beyond ? '' : scale === 1
       ? ' Image pixels are viewport CSS pixels (as browser_mouse_click_xy takes).'
