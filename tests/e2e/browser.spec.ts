@@ -33,6 +33,12 @@ const PAGE = `<!doctype html><html><head><title>Fixture shop</title></head><body
   fetch('/api/data').then((r) => r.json()).then((d) => { document.body.dataset.api = d.magic })
 </script></body></html>`
 
+/** 6000px of bands, 100px each, whose colour says which band it is (see bandsIn), with a red button far down and one taller than the window at the right edge. */
+const BANDS = `<!doctype html><title>Bands</title><body style="margin:0;background:#000;position:relative">
+${Array.from({ length: 60 }, (_, i) => `<div style="height:100px;background:rgb(${(i % 8) * 32},${Math.floor(i / 8) * 32},255)"></div>`).join('')}
+<button aria-label="Far" style="position:absolute;top:4720px;left:40px;width:120px;height:60px;border:0;background:#f00"></button>
+<button aria-label="Tall" style="position:absolute;top:2500px;right:0;width:50px;height:1400px;border:0;background:#f00"></button></body>`
+
 /** What a page reads to tell which browser it is in. */
 const WHO = "navigator.userAgent + ' | ' + navigator.userAgentData.brands.map((b) => b.brand).join(',')"
 
@@ -42,6 +48,7 @@ test.beforeAll(async () => {
     if (req.url === '/api/data') { res.setHeader('content-type', 'application/json'); res.end('{"magic":"api-magic-7"}'); return }
     if (req.url === '/who') { res.setHeader('content-type', 'text/html'); res.end(`<!doctype html><script>parent.postMessage(${WHO}, '*')</script>`); return }
     if (req.url === '/second') { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>Second page</title><h1>Second page</h1>'); return }
+    if (req.url === '/bands') { res.setHeader('content-type', 'text/html'); res.end(BANDS); return }
     res.setHeader('content-type', 'text/html')
     res.end(PAGE)
   })
@@ -215,6 +222,61 @@ test('the agent drives the browser while the user looks at another tab', async (
   // Addresses it won't open.
   expect((await mcp(aId, 'browser_navigate', { url: 'file:///etc/passwd' })).isError).toBe(true)
   expect((await mcp(aId, 'browser_navigate', { url: 'http://127.0.0.1:9/' })).text).toMatch(/Couldn't load|ERR_/)
+  await mcp(aId, 'browser_navigate', { url: base + '/' })
+})
+
+test('a screenshot shows what is on screen wherever the page is scrolled, the whole page, or one element', async () => {
+  /** The colours down the middle of an image, as document positions: the band each of `n` evenly spaced rows shows (-1: no band, e.g. black; 99: the red button). */
+  const bandsIn = (b64: string, n: number): Promise<number[]> => app!.evaluate(({ nativeImage }, [b, rows]) => {
+    const img = nativeImage.createFromBuffer(Buffer.from(b as string, 'base64'))
+    const { width, height } = img.getSize(), px = img.toBitmap()
+    return Array.from({ length: rows as number }, (_, k) => {
+      const i = (Math.floor(((k + 0.5) * height) / (rows as number)) * width + (width >> 1)) * 4
+      const [blue, green, red] = [px[i], px[i + 1], px[i + 2]]
+      if (blue < 150) return red > 200 ? 99 : -1
+      return Math.round(green / 32) * 8 + Math.round(red / 32)
+    })
+  }, [b64, n] as const)
+  // The display's colour profile shifts the first row's green, so only bands from 16 on (scrolled past 1600px) are read as exact numbers.
+  const scrollTo = (y: number): Promise<ToolResult> => mcp(aId, 'browser_evaluate', { function: `() => { scrollTo(0, ${y}); return innerHeight }` })
+
+  for (const where of ['off screen', 'on screen']) {
+    if (where === 'on screen') {
+      await page.getByTestId('tab-browser').click()
+      await waitFor(async () => (await viewsOnScreen()) === 1, 5000, 'the page is drawn in the window')
+    }
+    await mcp(aId, 'browser_navigate', { url: base + '/bands' })
+    for (const y of [0, 800, 1800, 3300]) {
+      const height = parseInt((await scrollTo(y)).text, 10)
+      const rows = 9
+      const seen = await bandsIn((await mcp(aId, 'browser_take_screenshot')).image!, rows)
+      expect(seen, `${where}, at ${y}`).not.toContain(-1)
+      const want = Array.from({ length: rows }, (_, k) => Math.floor((y + ((k + 0.5) * height) / rows) / 100))
+      if (y >= 1600) expect(seen, `${where}, at ${y}`).toEqual(want)
+    }
+    // The whole page, again and again at uneven moments: the frames forced for an off-screen page (every 50 ms) must never
+    // get into the picture. When they could, about one in nine did.
+    for (let i = 0; i < (where === 'off screen' ? 60 : 5); i++) {
+      await new Promise((r) => setTimeout(r, (i * 7) % 60))
+      const seen = await bandsIn((await mcp(aId, 'browser_take_screenshot', { fullPage: true })).image!, 60)
+      expect(seen, `${where}, whole page, try ${i}`).not.toContain(-1)
+      expect(seen.slice(16, 40), `${where}, whole page, try ${i}`).toEqual(Array.from({ length: 24 }, (_, k) => k + 16))
+    }
+    for (const y of [0, 4600]) {
+      await scrollTo(y)
+      const snap = (await mcp(aId, 'browser_snapshot')).text
+      const far = await mcp(aId, 'browser_take_screenshot', { ref: refOf(snap, /button "Far"/) })
+      expect(far.text).toContain('120×60')
+      expect(await bandsIn(far.image!, 5), `${where}, element, from ${y}`).toEqual([99, 99, 99, 99, 99])
+    }
+    // An element taller than the window comes out whole.
+    await scrollTo(3000)
+    const tall = await mcp(aId, 'browser_take_screenshot', { ref: refOf((await mcp(aId, 'browser_snapshot')).text, /"Tall"/) })
+    expect(tall.text).toContain('50×1400')
+    expect(await bandsIn(tall.image!, 5), `${where}, tall element`).toEqual([99, 99, 99, 99, 99])
+  }
+  await page.getByTestId('tab-claude').click()
+  await waitFor(async () => (await viewsOnScreen()) === 0, 5000, 'off screen again')
   await mcp(aId, 'browser_navigate', { url: base + '/' })
 })
 

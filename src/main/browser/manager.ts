@@ -868,8 +868,9 @@ export class BrowserManager {
   }
 
   private async screenshot(sb: SessionBrowser, page: BrowserPage, args: Record<string, unknown>): Promise<BrowserToolReply> {
-    const vp = await page.viewport()
+    let vp = await page.viewport()
     const ref = str(args.ref)
+    // In document coordinates, as the capture wants it.
     let clip: { x: number; y: number; width: number; height: number }
     let beyond = false
     let what = 'the visible part of the page'
@@ -879,14 +880,17 @@ export class BrowserManager {
       await page.cdp('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined)
       const { model } = await page.cdp<{ model: { border: number[] } }>('DOM.getBoxModel', { backendNodeId }).catch(() => { throw new Error(`Element ${ref} isn't visible. Take a new browser_snapshot.`) })
       const xs = [model.border[0], model.border[2], model.border[4], model.border[6]], ys = [model.border[1], model.border[3], model.border[5], model.border[7]]
-      const x = Math.max(0, Math.min(...xs)), y = Math.max(0, Math.min(...ys))
-      clip = { x, y, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.max(...ys) - y) }
+      // The box is relative to the viewport, which may just have scrolled.
+      vp = await page.viewport()
+      const x = Math.max(0, vp.x + Math.min(...xs)), y = Math.max(0, vp.y + Math.min(...ys))
+      clip = { x, y, width: Math.max(1, vp.x + Math.max(...xs) - x), height: Math.max(1, vp.y + Math.max(...ys) - y) }
+      beyond = x < vp.x || y < vp.y || x + clip.width > vp.x + vp.width || y + clip.height > vp.y + vp.height
       what = `element ${ref}`
     } else if (args.fullPage === true) {
       clip = { x: 0, y: 0, width: Math.max(vp.width, vp.contentWidth), height: Math.min(FULL_PAGE_MAX_HEIGHT, Math.max(vp.height, vp.contentHeight)) }
       beyond = true
       what = vp.contentHeight > FULL_PAGE_MAX_HEIGHT ? `the first ${FULL_PAGE_MAX_HEIGHT}px of the page` : 'the whole page'
-    } else clip = { x: 0, y: 0, width: vp.width, height: vp.height }
+    } else clip = { x: vp.x, y: vp.y, width: vp.width, height: vp.height }
     if (clip.width < 1 || clip.height < 1) return fail('The page has no size yet.')
     const scale = Math.min(1, SHOT_MAX_SIDE / Math.max(clip.width, clip.height))
     const data = await page.screenshot(clip, scale, beyond)

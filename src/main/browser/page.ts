@@ -52,6 +52,7 @@ export class BrowserPage {
   private seq = 0
   private closedSaid = false
   private pumping = false
+  private capturing: Promise<void> = Promise.resolve()
 
   constructor(readonly view: WebContentsView, private readonly hooks: PageHooks) {
     this.wc = view.webContents
@@ -327,19 +328,25 @@ export class BrowserPage {
     return { value: r.result.value, description: r.result.description, type: r.result.type }
   }
 
-  async viewport(): Promise<{ width: number; height: number; contentWidth: number; contentHeight: number }> {
-    const m = await this.cdp<{ cssVisualViewport: { clientWidth: number; clientHeight: number }; cssContentSize: { width: number; height: number } }>('Page.getLayoutMetrics')
-    return { width: Math.round(m.cssVisualViewport.clientWidth), height: Math.round(m.cssVisualViewport.clientHeight), contentWidth: Math.ceil(m.cssContentSize.width), contentHeight: Math.ceil(m.cssContentSize.height) }
+  /** The size of what is on screen, where it is in the document (x, y: the scroll position) and the document's size, in CSS pixels. */
+  async viewport(): Promise<{ x: number; y: number; width: number; height: number; contentWidth: number; contentHeight: number }> {
+    const m = await this.cdp<{ cssVisualViewport: { pageX: number; pageY: number; clientWidth: number; clientHeight: number }; cssContentSize: { width: number; height: number } }>('Page.getLayoutMetrics')
+    return { x: m.cssVisualViewport.pageX, y: m.cssVisualViewport.pageY, width: Math.round(m.cssVisualViewport.clientWidth), height: Math.round(m.cssVisualViewport.clientHeight), contentWidth: Math.ceil(m.cssContentSize.width), contentHeight: Math.ceil(m.cssContentSize.height) }
   }
 
-  /** A PNG (base64) of the viewport, the whole page, or one rectangle; `scale` makes the image smaller than the CSS pixels. */
-  async screenshot(
-    clip: { x: number; y: number; width: number; height: number } | null, scale: number, beyondViewport = false, timeoutMs = 20_000, fromSurface = true
-  ): Promise<string> {
-    const r = await this.cdp<{ data: string }>('Page.captureScreenshot', {
-      format: 'png', captureBeyondViewport: beyondViewport, ...(fromSurface ? {} : { fromSurface: false }), ...(clip ? { clip: { ...clip, scale } } : {})
-    }, timeoutMs)
-    return r.data
+  /**
+   * One capture at a time: Chromium resizes and moves the page's view for each, so one that overlaps another
+   * (a screenshot and the pump's) comes out as a stretched pixel of the other.
+   */
+  private capture(params: Record<string, unknown>, timeoutMs: number): Promise<{ data: string }> {
+    const run = this.capturing.then(() => this.cdp<{ data: string }>('Page.captureScreenshot', params, timeoutMs))
+    this.capturing = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  /** A PNG (base64) of one rectangle of the document (not of the viewport); `scale` makes the image smaller than the CSS pixels. What is outside the viewport is only painted with `beyondViewport`. */
+  async screenshot(clip: { x: number; y: number; width: number; height: number }, scale: number, beyondViewport = false, timeoutMs = 20_000): Promise<string> {
+    return (await this.capture({ format: 'png', captureBeyondViewport: beyondViewport, clip: { ...clip, scale } }, timeoutMs)).data
   }
 
   /** Forces a frame, so a page nobody is looking at still animates a little. Never overlaps itself. */
@@ -347,7 +354,7 @@ export class BrowserPage {
     if (this.pumping || this.wc.isDestroyed() || !this.wc.debugger.isAttached()) return
     this.pumping = true
     try {
-      await this.cdp('Page.captureScreenshot', { format: 'jpeg', quality: 1, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }, 2000)
+      await this.capture({ format: 'jpeg', quality: 1, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }, 2000)
     } catch { /* a page mid-navigation: next tick */ } finally {
       this.pumping = false
     }
