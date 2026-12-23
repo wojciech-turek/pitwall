@@ -2,6 +2,13 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.8.3] - 2026-12-23
+
+### Fixed
+
+- **The agent's screenshots of a scrolled page were black.** `browser_take_screenshot` pictured the top of the page wherever it was scrolled, with everything off screen black; screenshots of one element had the same fault. They now show what is on screen, and an element taller than the window comes out whole.
+- A screenshot taken just after another browser action, with the page off screen, could now and then come out as one flat colour on macOS.
+
 ## [0.8.2] - 2026-12-21
 
 ### Fixed
