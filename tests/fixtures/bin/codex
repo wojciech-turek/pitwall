@@ -1,0 +1,148 @@
+#!/bin/sh
+# Stub Codex CLI for tests (Windows runs codex.mjs, the same in Node, through codex.cmd). Behaves as Codex 0.177 was seen to:
+# hooks come from `-c hooks={...}`, SessionStart arrives with the first prompt (not at startup), each conversation has
+# a rollout under $CODEX_HOME/sessions, and `codex app-server` answers account/read and account/rateLimits/read.
+home="${CODEX_HOME:-$HOME/.codex}"
+
+case "$1" in
+  --version)
+    echo "${STUB_CODEX_VERSION:-codex-cli 0.177.4}"
+    exit 0 ;;
+  login)
+    # `codex login` signs in to $CODEX_HOME as $STUB_CODEX_LOGIN_EMAIL (nobody, when unset); `login status` says.
+    [ -n "$STUB_CODEX_LOG" ] && echo "login $2 CODEX_HOME=$CODEX_HOME" >> "$STUB_CODEX_LOG"
+    if [ "$2" = status ]; then
+      if [ -e "$home/.stub-login" ]; then echo "Logged in using ChatGPT"; exit 0; fi
+      echo "Not logged in"
+      exit 1
+    fi
+    echo "STUB CODEX LOGIN"
+    sleep 1
+    if [ -n "$STUB_CODEX_LOGIN_EMAIL" ]; then
+      mkdir -p "$home"
+      printf '%s\n' "$STUB_CODEX_LOGIN_EMAIL" > "$home/.stub-login"
+    fi
+    exit 0 ;;
+  logout)
+    [ -n "$STUB_CODEX_LOG" ] && echo "logout CODEX_HOME=$CODEX_HOME" >> "$STUB_CODEX_LOG"
+    rm -f "$home/.stub-login"
+    exit 0 ;;
+  app-server)
+    # JSON-RPC, one message per line. Signed in when $CODEX_HOME/.stub-login holds an email.
+    while IFS= read -r line; do
+      id=$(printf '%s' "$line" | jq -c '.id // empty')
+      method=$(printf '%s' "$line" | jq -r '.method // empty')
+      [ -n "$id" ] || continue
+      case "$method" in
+        initialize) printf '{"id":%s,"result":{"userAgent":"stub","codexHome":"%s"}}\n' "$id" "$home" ;;
+        account/read)
+          if [ -e "$home/.stub-login" ]; then
+            jq -nc --argjson id "$id" --arg e "$(cat "$home/.stub-login")" --arg p "${STUB_CODEX_PLAN:-plus}" \
+              '{id:$id, result:{account:{type:"chatgpt", email:$e, planType:$p}}}'
+          else
+            printf '{"id":%s,"result":{"account":null}}\n' "$id"
+          fi ;;
+        account/rateLimits/read)
+          now=$(date +%s)
+          limits=$STUB_CODEX_RATE_LIMITS
+          [ -n "$limits" ] || limits="{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":30,\"windowDurationMins\":300,\"resetsAt\":$((now + 3600))},\"secondary\":{\"usedPercent\":12,\"windowDurationMins\":10080,\"resetsAt\":$((now + 259200))}}"
+          jq -nc --argjson id "$id" --argjson rl "$limits" '{id:$id, result:{rateLimits:$rl, rateLimitsByLimitId:{codex:$rl}}}' ;;
+        *) printf '{"id":%s,"error":{"code":-32601,"message":"not in the stub"}}\n' "$id" ;;
+      esac
+    done
+    exit 0 ;;
+esac
+
+[ -n "$STUB_CODEX_LOG" ] && {
+  echo "$*"
+  echo "CODEX_HOME=$CODEX_HOME"
+  echo "GH_TOKEN=$GH_TOKEN"
+  echo "GIT_AUTHOR_EMAIL=$GIT_AUTHOR_EMAIL"
+} >> "$STUB_CODEX_LOG"
+[ -n "$STUB_CODEX_ENV_FILE" ] && env > "$STUB_CODEX_ENV_FILE"
+
+mode=new id="" hooks="" note="" prompt="" prev="" dd=""
+if [ "$1" = resume ]; then mode=resume; shift; fi
+for a in "$@"; do
+  if [ -n "$dd" ]; then
+    # After "--": a resume's id, then the prompt.
+    if [ "$mode" = resume ] && [ -z "$id" ]; then id="$a"; elif [ -z "$prompt" ]; then prompt="$a"; fi
+  elif [ "$prev" = "-c" ]; then
+    case "$a" in
+      hooks=*) hooks="${a#hooks=}" ;;
+      developer_instructions=*) note="${a#developer_instructions=}" ;;
+    esac
+  elif [ "$a" = "--" ]; then dd=1
+  else
+    case "$a" in
+      -c|--no-daemon|--dangerously-bypass-approvals-and-sandbox) ;;
+      -*) ;;
+      *) [ "$mode" = resume ] && [ -z "$id" ] && id="$a" ;;
+    esac
+  fi
+  prev="$a"
+done
+[ -n "$STUB_CODEX_LOG" ] && [ -n "$note" ] && printf 'NOTE=%s\n' "$note" >> "$STUB_CODEX_LOG"
+if [ "$mode" = resume ] && [ "$STUB_CODEX_RESUME_FAIL" = "1" ]; then
+  echo "ERROR: No saved session found with ID $id."
+  exit 1
+fi
+# The hook command: a `command="…"` of the hooks table (Pitwall's is the same for every event, with no quote or
+# backslash in it).
+cmd=$(printf '%s' "$hooks" | sed -n 's/.*command="\([^"]*\)".*/\1/p')
+emit() { [ -n "$cmd" ] && printf '%s' "$1" | sh -c "$cmd"; }
+
+started="" rollout=""
+# Codex reports its conversation only when it takes a prompt: a new one gets its id (and rollout) then.
+begin() {
+  [ -n "$started" ] && return 0
+  started=1
+  src=resume
+  if [ "$mode" = new ]; then
+    src=startup
+    id=$(uuidgen | tr 'A-Z' 'a-z')
+    mkdir -p "$home/sessions/2026/12/18"
+    : > "$home/sessions/2026/12/18/rollout-2026-12-18T00-00-00-$id.jsonl"
+  fi
+  for f in "$home"/sessions/*/*/*/rollout-*-"$id".jsonl; do [ -e "$f" ] && rollout="$f"; done
+  emit "{\"hook_event_name\":\"SessionStart\",\"session_id\":\"$id\",\"source\":\"$src\"}"
+}
+
+# What Codex records of each finished item (item_completed): the user's message, its reply. Stamped to the
+# millisecond, as Codex does (a handoff takes what came after a switch, which can be within the same second).
+record() {
+  [ -n "$rollout" ] || return 0
+  jq -nc --arg type "$1" --arg text "$2" \
+    'now as $n | (($n | floor | todate | rtrimstr("Z")) + "." + ("00" + (($n * 1000 | floor) % 1000 | tostring))[-3:] + "Z") as $t
+     | {timestamp:$t, type:"event_msg", payload:{type:"item_completed", item:{type:$type, content:[{type:"text", text:$text}]}}}' >> "$rollout"
+}
+
+echo "STUB CODEX READY"
+
+typed() {
+  begin
+  emit "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"$id\",\"prompt\":$(printf '%s' "$1" | jq -Rs .)}"
+  record UserMessage "$1"
+  echo "echo: $1"
+  record AgentMessage "echo: $1"
+  msg=$(printf '%s' "echo: $1" | jq -Rs .)
+  emit "{\"hook_event_name\":\"Stop\",\"session_id\":\"$id\",\"last_assistant_message\":$msg}"
+}
+[ -n "$prompt" ] && typed "$prompt"
+while IFS= read -r line; do
+  case "$line" in
+    exit)
+      [ -n "$started" ] && emit "{\"hook_event_name\":\"SessionEnd\",\"session_id\":\"$id\",\"reason\":\"other\"}"
+      exit 0 ;;
+    ask)
+      begin
+      emit "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"$id\",\"prompt\":\"ask\"}"
+      emit "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"$id\",\"tool_name\":\"Bash\"}"
+      echo "STUB ASKS PERMISSION" ;;
+    deny)
+      # Answering "No" to an approval: Codex interrupts the turn.
+      emit "{\"hook_event_name\":\"Interrupt\",\"session_id\":\"$id\"}" ;;
+    *)
+      typed "$line" ;;
+  esac
+done

@@ -1,7 +1,9 @@
 import { dirname } from 'node:path'
 import { ipcMain, shell } from 'electron'
 import { IPC } from '@shared/api'
-import type { NewSessionInput, StartResult, TermKind } from '@shared/types'
+import type { AgentKind, NewSessionInput, StartResult, TermKind } from '@shared/types'
+import type { BrowserAction } from '@shared/browser'
+import type { BrowserManager } from './browser/manager'
 import type { LauncherChoice, SessionBackend } from './backend'
 import type { ChangesService } from './changes'
 import type { Exec } from './exec'
@@ -22,12 +24,15 @@ import type { KeyedMutex } from './sessions/mutex'
 import { APP_VERSION } from '@shared/version'
 import { PARK_AFTER_MS } from '@shared/parking'
 import type { UpdateChecker } from './updates'
-import { loginTermId, type AccountsService } from './accounts-service'
+import { loginTermId } from './accounts-service'
+import type { AllAccounts } from './all-accounts'
+import type { CodexAccounts } from './codex-accounts'
 import type { UsageTracker } from './usage'
 import type { SystemMonitor } from './system-monitor'
 import type { PrPoller } from './pr'
 import type { ContinueScheduler } from './sessions/continue-at'
 import type { AccountMover } from './sessions/mover'
+import type { AgentSwitcher } from './sessions/switcher'
 import { checksMessage, fetchReviewThreads, reviewsMessage } from './pr-feedback'
 import type { RemoteService } from './remote/service'
 
@@ -46,13 +51,19 @@ export interface IpcDeps {
   mutex: KeyedMutex
   history: Pick<SessionHistory, 'search' | 'forgetFiles'>
   usage: Pick<UsageTracker, 'current' | 'onChange'>
-  accounts: Pick<AccountsService, 'list' | 'onChange' | 'beginAdd' | 'finishAdd' | 'cancelAdd' | 'remove' | 'copyFromDefault' | 'endLogin' | 'setActive'>
+  accounts: Pick<AllAccounts, 'list' | 'onChange' | 'beginAdd' | 'finishAdd' | 'cancelAdd' | 'remove' | 'copyFromDefault' | 'endLogin' | 'setActive'>
+  /** Codex's usage, asked for when its tab is shown (absent on Windows). */
+  codexUsage?: Pick<CodexAccounts, 'looked'> | null
   mover: Pick<AccountMover, 'request' | 'requestAll' | 'cancel' | 'moveBack' | 'countMovable' | 'settleOn'>
+  /** Switching a session's agent ("Continue in …"). */
+  switcher?: Pick<AgentSwitcher, 'request' | 'cancel'>
   systemStats: Pick<SystemMonitor, 'current' | 'onChange'>
   updates: Pick<UpdateChecker, 'state' | 'checkNow' | 'onChange' | 'hasFeed'>
   pr: Pick<PrPoller, 'feedbackContext'>
   remote: Pick<RemoteService, 'view' | 'onChange' | 'link' | 'cancelLink' | 'unlink' | 'setOn' | 'setDeleteOnOff' | 'answerTrust' | 'removeDevice'>
   continueAt: Pick<ContinueScheduler, 'schedule' | 'cancel'>
+  /** Every session's built-in browser. */
+  browser?: Pick<BrowserManager, 'action' | 'states'>
   /** True for an unpackaged (dev) run. */
   dev: boolean
   /** What starts Claude (archiving relaunches it when the worktree can't be removed). */
@@ -90,8 +101,9 @@ export function registerIpc(d: IpcDeps): () => void {
   }
   handle(IPC.getAccounts, () => d.accounts.list())
   // The renderer gets the terminal to show, not the folder.
-  handle(IPC.beginAddAccount, async () => {
-    const { addId } = await d.accounts.beginAdd()
+  const agentArg = (a: unknown): AgentKind => (a === 'codex' ? 'codex' : 'claude')
+  handle(IPC.beginAddAccount, async (agent: unknown) => {
+    const { addId } = await d.accounts.beginAdd(agentArg(agent))
     return { addId, termId: loginTermId(addId) }
   })
   handle(IPC.finishAddAccount, (id: unknown) => d.accounts.finishAdd(accountId(id)))
@@ -99,13 +111,14 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.removeAccount, (id: unknown) => d.accounts.remove(accountId(id)))
   handle(IPC.copyAccountSettings, (id: unknown) => d.accounts.copyFromDefault(accountId(id)))
   handle(IPC.endAccountLogin, (id: unknown) => d.accounts.endLogin(accountId(id)))
-  handle(IPC.countMovable, (id: unknown) => d.mover.countMovable(accountId(id)))
-  handle(IPC.setActiveAccount, async (id: unknown, moveRunning: unknown) => {
+  handle(IPC.countMovable, (id: unknown, agent: unknown) => d.mover.countMovable(accountId(id), agentArg(agent)))
+  handle(IPC.setActiveAccount, async (id: unknown, moveRunning: unknown, agent: unknown) => {
     const target = accountId(id)
-    await d.accounts.setActive(target)
+    const a = agentArg(agent)
+    await d.accounts.setActive(target, a)
     // Sessions already on it stop waiting to move away: switching back cancels.
-    await d.mover.settleOn(target)
-    return moveRunning === true ? d.mover.requestAll(target) : { now: 0, later: 0 }
+    await d.mover.settleOn(target, a)
+    return moveRunning === true ? d.mover.requestAll(target, a) : { now: 0, later: 0 }
   })
   handle(IPC.getSystemStats, () => d.systemStats.current())
   handle(IPC.appInfo, () => ({ version: APP_VERSION, dev: d.dev, updateFeed: d.updates.hasFeed(), parkAfterMs: parkAfterMs() }))
@@ -137,12 +150,13 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.prepareNewSession, (id: string) => manager.prepareNew(id))
   // Only continueConversation continues an outside conversation: it checks it and keeps Claude to the worktree.
   // Only the pitwall command (over its socket) says who started a session or gives it a first prompt.
-  // Bypass permissions only on a literal true.
+  // Bypass permissions only on a literal true; Codex only when asked for by name (anything else is Claude).
   handle(IPC.startSession, (i: NewSessionInput) => {
-    const { bypassPermissions, ...rest } = i
+    const { bypassPermissions, agent, ...rest } = i
     return manager.start({
       ...rest, continueClaudeId: undefined, continuedFrom: undefined, createdBy: undefined, initialPrompt: undefined,
-      ...(bypassPermissions === true ? { bypassPermissions: true } : {})
+      ...(bypassPermissions === true ? { bypassPermissions: true } : {}),
+      agent: agent === 'codex' ? 'codex' : 'claude'
     }, (p) => send(IPC.startProgress, p))
   })
   handle(IPC.renameSession, (id: string, title: string) => manager.rename(id, title))
@@ -150,6 +164,7 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.markSessionUnread, (id: string) => manager.markUnread(id))
   handle(IPC.setSessionPinned, (id: string, pinned: boolean) => manager.setPinned(id, pinned === true))
   on(IPC.sessionOpened, (id: unknown) => { if (typeof id === 'string') manager.sessionOpened(id) })
+  on(IPC.codexUsageShown, (opened: unknown) => { d.codexUsage?.looked(opened === true) })
   handle(IPC.termOpen, (id: string, kind: TermKind, cols: number, rows: number) => bridge.open(id, kind, cols, rows))
   const sessionFolder = (id: string): { cwd: string; kind: 'repo' | 'folder' } => {
     const s = store.state.sessions.find((x) => x.id === id && x.archivedAt === undefined)
@@ -177,6 +192,11 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.moveSession, (id: unknown, account: unknown) => d.mover.request(liveSession(id), accountId(account)))
   handle(IPC.cancelMove, (id: unknown) => d.mover.cancel(liveSession(id)))
   handle(IPC.moveBack, (id: unknown) => d.mover.moveBack(liveSession(id)))
+  handle(IPC.switchAgent, (id: unknown, agent: unknown) => {
+    if (!d.switcher) throw new Error('Switching agent isn\'t available.')
+    return d.switcher.request(liveSession(id), agentArg(agent))
+  })
+  handle(IPC.cancelSwitch, (id: unknown) => d.switcher?.cancel(liveSession(id)))
   handle(IPC.scheduleContinue, async (id: unknown) => ({ at: await d.continueAt.schedule(liveSession(id)) }))
   handle(IPC.cancelContinue, (id: unknown) => d.continueAt.cancel(liveSession(id)))
   handle(IPC.sendPrFeedback, async (id: unknown, what: unknown): Promise<{ ok: true; count: number } | { ok: false; message: string }> => {
@@ -252,6 +272,13 @@ export function registerIpc(d: IpcDeps): () => void {
     if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
   })
 
+  handle(IPC.browser, async (id: unknown, action: unknown) => {
+    if (!d.browser) return { ok: false, error: 'No built-in browser.' }
+    if (typeof id !== 'string' || !action || typeof action !== 'object' || typeof (action as { type?: unknown }).type !== 'string') return { ok: false, error: 'Bad request.' }
+    return d.browser.action(id, action as BrowserAction)
+  })
+  handle(IPC.getBrowserStates, () => d.browser?.states() ?? {})
+
   handle(IPC.openInCursor, async (id: string) => {
     const { cwd } = sessionFolder(id)
     try {
@@ -265,11 +292,12 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.setSettings, async (s: unknown) => {
     const wasOn = store.state.settings.checkForUpdates !== false
     const agentWas = store.state.settings.agentCli !== false
+    const browserWas = store.state.settings.browserTools !== false
     const r = await store.update((d) => { d.settings = settingsFrom(s, d.settings) })
     // Turned back on: check now rather than up to a day later.
     if (!wasOn && store.state.settings.checkForUpdates !== false) void d.updates.checkNow()
     // The agent note is in each session's files: rewrite them, so the change applies at their next launch.
-    if (agentWas !== (store.state.settings.agentCli !== false)) {
+    if (agentWas !== (store.state.settings.agentCli !== false) || browserWas !== (store.state.settings.browserTools !== false)) {
       for (const p of store.state.projects) void manager.rewriteProjectSessionFiles(p.id)
     }
     return r

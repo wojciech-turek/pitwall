@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { NewSessionDefaults, StartResult, StartStep } from '@shared/types'
+import { AGENT_NAME, type AgentKind, type NewSessionDefaults, type StartResult, type StartStep } from '@shared/types'
 import { defaultBranchName, slugify } from '@shared/slug'
 import Dialog from './dialogs/Dialog'
 import StartProgressList, { type StepInfo } from './StartProgressList'
@@ -24,6 +24,8 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
   const [base, setBase] = useState('')
   const [existing, setExisting] = useState('')
   const [bypass, setBypass] = useState(false)
+  // Claude every time the dialog opens: Codex is the backup, picked on purpose.
+  const [agent, setAgent] = useState<AgentKind>('claude')
   const [phase, setPhase] = useState<Phase>('form')
   const [steps, setSteps] = useState<Partial<Record<StartStep, StepInfo>>>({})
   const requestId = useRef('')
@@ -47,6 +49,8 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
   }), [])
 
   const isRepo = defaults?.kind === 'repo'
+  const useAgent: AgentKind = defaults?.codex ? agent : 'claude'
+  const name = AGENT_NAME[useAgent]
   const noCommits = isRepo && !defaults.hasCommits
   const effectiveBranch = mode === 'existing' ? existing : branch
   const canStart = !!defaults && !noCommits && title.trim() !== '' &&
@@ -68,7 +72,8 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
         requestId: requestId.current, subProjectId, title: title.trim(),
         branchMode: mode, branch: isRepo ? effectiveBranch.trim() : '',
         baseBranch: isRepo && mode === 'new' ? base || undefined : undefined,
-        ...(bypass ? { bypassPermissions: true } : {})
+        ...(bypass ? { bypassPermissions: true } : {}),
+        agent: useAgent
       })
     } catch (e) {
       res = { ok: false, step: 'identity', error: cleanIpcError(e) }
@@ -97,8 +102,16 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
       {phase === 'form' ? (
         <form className="form" onSubmit={(e) => { e.preventDefault(); void start() }}>
           {sub && <p className="muted-text">{sub.name}</p>}
+          {defaults?.codex && (
+            <div className="seg" role="radiogroup" aria-label="Agent">
+              {(['claude', 'codex'] as const).map((a) => (
+                <button key={a} type="button" role="radio" aria-checked={useAgent === a} className={useAgent === a ? 'on' : ''}
+                  data-testid={`agent-${a}`} onClick={() => setAgent(a)}>{a === 'claude' ? 'Claude Code' : 'Codex'}</button>
+              ))}
+            </div>
+          )}
           <label>Title
-            <input data-testid="session-title-input" data-autofocus value={title} placeholder="What should Claude work on?"
+            <input data-testid="session-title-input" data-autofocus value={title} placeholder={`What should ${name} work on?`}
               onChange={(e) => onTitle(e.target.value)} />
           </label>
           {isRepo && !noCommits && (
@@ -145,7 +158,11 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
                   onChange={(e) => setBypass(e.target.checked)} />
                 Bypass permissions
               </label>
-              <p className="muted-text help">Claude won't ask before running commands or editing files. The first time, Claude asks you to confirm.</p>
+              <p className="muted-text help">
+                {useAgent === 'codex'
+                  ? "Codex won't ask before running commands or editing files, and runs them outside its sandbox."
+                  : "Claude won't ask before running commands or editing files. The first time, Claude asks you to confirm."}
+              </p>
             </>
           )}
           {noCommits && <div className="form-error" role="alert" data-testid="no-commits">This repo has no commits yet. Make a first commit, then start a session.</div>}
@@ -157,7 +174,7 @@ export default function NewSessionDialog({ subProjectId }: { subProjectId: strin
         </form>
       ) : (
         <div className="form">
-          <StartProgressList steps={steps} folder={defaults?.kind === 'folder'} />
+          <StartProgressList steps={steps} folder={defaults?.kind === 'folder'} agent={useAgent} />
           {phase === 'failed' && (
             <div className="dialog-actions">
               <button type="button" className="btn" onClick={close}>Cancel</button>

@@ -75,7 +75,6 @@ subagents, the `pitwall` command, the resource view, accounts, and running witho
 - **Clean up worktrees:** symlinked or trailing-slash spellings of a live session's path.
 - **Accounts:** the multi-account meter at component level; `SessionView.account` and its cache.
 - **No tmux:** `createBackend` when the record write fails, and tmux with no path.
-- **Windows:** split `cli-server.test.ts` so its socket-free tests (token, key, socket path) run on Windows too.
 
 ## Tidy-ups
 

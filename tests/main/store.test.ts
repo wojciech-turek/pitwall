@@ -45,13 +45,13 @@ describe('Store', () => {
     const s = await Store.open(f)
     await s.update((d) => { d.settings = { monoFont: 'Menlo', monoFontSize: 15, checkForUpdates: false, agentCli: true } })
     const s2 = await Store.open(f)
-    expect(s2.state.settings).toEqual({ monoFont: 'Menlo', monoFontSize: 15, checkForUpdates: false, agentCli: true })
+    expect(s2.state.settings).toEqual({ monoFont: 'Menlo', monoFontSize: 15, checkForUpdates: false, agentCli: true, browserTools: true })
   })
 
   test('a state file from before the update check means checking is on', async () => {
     await writeFile(f, JSON.stringify({ version: 1, projects: [], subProjects: [], sessions: [], settings: { monoFont: 'Menlo', monoFontSize: 15 } }))
     const s = await Store.open(f)
-    expect(s.state.settings).toEqual({ monoFont: 'Menlo', monoFontSize: 15, checkForUpdates: true, agentCli: true })
+    expect(s.state.settings).toEqual({ monoFont: 'Menlo', monoFontSize: 15, checkForUpdates: true, agentCli: true, browserTools: true })
     expect(DEFAULT_SETTINGS.checkForUpdates).toBe(true)
   })
 
@@ -163,9 +163,9 @@ describe('settingsFrom (what the renderer may save)', () => {
 
   test('takes valid fields, trimming and clamping', () => {
     expect(settingsFrom({ monoFont: ' Iosevka ', monoFontSize: 40.4, checkForUpdates: true }, current))
-      .toEqual({ monoFont: 'Iosevka', monoFontSize: 32, checkForUpdates: true, agentCli: true })
+      .toEqual({ monoFont: 'Iosevka', monoFontSize: 32, checkForUpdates: true, agentCli: true, browserTools: true })
     expect(settingsFrom({ monoFont: 'Iosevka', monoFontSize: 2, checkForUpdates: false }, DEFAULT_SETTINGS))
-      .toEqual({ monoFont: 'Iosevka', monoFontSize: 8, checkForUpdates: false, agentCli: true })
+      .toEqual({ monoFont: 'Iosevka', monoFontSize: 8, checkForUpdates: false, agentCli: true, browserTools: true })
   })
 
   test('saving fonts alone keeps the update setting', () => {
@@ -181,10 +181,23 @@ describe('settingsFrom (what the renderer may save)', () => {
     expect(settingsFrom({}, { monoFont: 'x', monoFontSize: 13 } as never).agentCli).toBe(true)
   })
 
+  test('accounts are never saved from the dialog: both agents\' are kept as they are (an active one only if it exists)', () => {
+    const accounts = {
+      ...current,
+      claudeAccounts: [{ id: 'acct_a', dir: '/a', addedAt: 1 }], activeAccount: 'acct_a',
+      codexAccounts: [{ id: 'cdx_b', dir: '/b', addedAt: 2 }], activeCodexAccount: 'cdx_b'
+    }
+    const out = settingsFrom({ monoFont: 'x', monoFontSize: 13, codexAccounts: [], activeCodexAccount: 'cdx_evil' }, accounts)
+    expect(out).toMatchObject({
+      claudeAccounts: accounts.claudeAccounts, activeAccount: 'acct_a', codexAccounts: accounts.codexAccounts, activeCodexAccount: 'cdx_b'
+    })
+    expect(settingsFrom({}, { ...accounts, activeCodexAccount: 'cdx_gone' }).activeCodexAccount).toBeUndefined()
+  })
+
   test('invalid fonts fall back to the defaults', () => {
-    expect(settingsFrom(null, current)).toEqual({ ...DEFAULT_SETTINGS, checkForUpdates: false, agentCli: true })
+    expect(settingsFrom(null, current)).toEqual({ ...DEFAULT_SETTINGS, checkForUpdates: false, agentCli: true, browserTools: true })
     expect(settingsFrom({ monoFont: '   ', monoFontSize: 'big' }, current))
-      .toEqual({ monoFont: DEFAULT_SETTINGS.monoFont, monoFontSize: DEFAULT_SETTINGS.monoFontSize, checkForUpdates: false, agentCli: true })
+      .toEqual({ monoFont: DEFAULT_SETTINGS.monoFont, monoFontSize: DEFAULT_SETTINGS.monoFontSize, checkForUpdates: false, agentCli: true, browserTools: true })
   })
 
   test("accounts are never the renderer's to save: they stay as they are", () => {

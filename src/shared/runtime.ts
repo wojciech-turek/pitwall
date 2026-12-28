@@ -172,10 +172,16 @@ function applyMain(rt: SessionRuntime, ev: HookEvent): SessionRuntime {
       if (rt.staleEnd) return withoutStaleEnd(rt)
       return { ...clearPending(clearNeeds(rt)), activity: 'exited' }
     case 'pitwall:launch': {
-      // A new run of Claude: its launcher reports its warnings (and a first prompt) again after this.
-      const { exitCode: _x, warnings: _w, ...rest } = clearPending(clearNeeds(withoutStaleEnd(rt)))
-      // Started over a Claude never seen to exit: that one's SessionEnd is still to come.
-      return rt.activity === 'exited' ? { ...rest, activity: 'starting' } : { ...rest, activity: 'starting', staleEnd: true }
+      // A new run of the agent: its launcher reports its warnings (and a first prompt) again after this.
+      const agent = eventAgent(ev)
+      // Another agent than the last run's (the session switched): the limit the other one stopped at isn't this one's.
+      const base = rt.agent !== undefined && rt.agent !== agent ? clearLimit(rt) : rt
+      const { exitCode: _x, warnings: _w, ...rest } = clearPending(clearNeeds(withoutStaleEnd(base)))
+      // Codex reports nothing until it's given a prompt (its SessionStart comes with the first one): at its prompt,
+      // unless the launcher is giving it a first prompt.
+      const activity = agent === 'codex' && !ev.prompt ? 'idle' : 'starting'
+      // Started over an agent never seen to exit: that one's SessionEnd is still to come.
+      return rt.activity === 'exited' ? { ...rest, activity, agent } : { ...rest, activity, agent, staleEnd: true }
     }
     case 'pitwall:prompt-pending':
       return { ...rt, promptPending: true }
@@ -193,6 +199,8 @@ function applyMain(rt: SessionRuntime, ev: HookEvent): SessionRuntime {
       return next
     }
     case 'pitwall:user-esc':
+    case 'Interrupt':
+      // Esc, or (Codex) a turn interrupted: also how Codex reports an approval answered "No".
       return busy ? { ...clearNeeds(rt), activity: 'idle' } : rt
     case 'pitwall:user-input':
       return rt.activity === 'needs_input' ? { ...clearNeeds(rt), activity: 'working' } : rt
@@ -201,7 +209,12 @@ function applyMain(rt: SessionRuntime, ev: HookEvent): SessionRuntime {
   }
 }
 
+/** Which agent an event is from: Codex's say so (hooks and launches); anything else is Claude's. */
+export const eventAgent = (ev: Pick<HookEvent, 'agent'>): 'claude' | 'codex' => (ev.agent === 'codex' ? 'codex' : 'claude')
+
 export function reduceRuntime(rt: SessionRuntime, ev: HookEvent): SessionRuntime {
+  // A hook event from another agent than the one last launched: the agent a switch stopped, still saying goodbye.
+  if (rt.agent !== undefined && !ev.e.startsWith('pitwall:') && eventAgent(ev) !== rt.agent) return rt
   const next = { ...apply(rt, ev) }
   // The parent's own events take over from a subagent's question (a typed answer keeps it). A Notification doesn't:
   // Claude can send the permission one without the subagent's id, some seconds after its PermissionRequest.

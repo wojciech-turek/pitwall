@@ -1,6 +1,6 @@
 import { realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import type { Session, StartProgress, StartResult } from '@shared/types'
+import { agentOf, type Session, type StartProgress, type StartResult } from '@shared/types'
 import { defaultBranchName, slugify } from '@shared/slug'
 import { samePath, uniquePath } from '../git'
 import { sessionDir } from '../paths'
@@ -175,8 +175,8 @@ async function doResume(
     }
 
     const session = restore(s, r, newBranch)
-    // Back on the account that is active now (the one it was archived on may be the one that ran out).
-    const account = accountForNew(project, undefined, deps)
+    // Back on the account that is active now (the one it was archived on may be the one that ran out), of its agent.
+    const account = accountForNew(project, undefined, deps, agentOf(s))
     if (account) session.account = account
     else delete session.account
     await run('files', async () => {

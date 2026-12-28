@@ -1,7 +1,13 @@
 #!/bin/sh
 # The `pitwall` command, on a session's PATH (see PITWALL_CLI_DIR). Runs the client with the app's own Node.
+# (On Windows this is what Git Bash runs; PowerShell and cmd run pitwall.cmd, beside it.)
 if [ -z "$PITWALL_NODE" ] || [ -z "$PITWALL_CLI_JS" ] || [ -z "$PITWALL_CLI_SOCKET" ]; then
   echo "pitwall: run this inside a Pitwall session." >&2
   exit 2
+fi
+if [ -n "$MSYSTEM" ]; then
+  # Git Bash rewrites an argument that looks like a path ("/review this" becomes "C:/Program Files/Git/review this")
+  # before a Windows program gets it. Never for a prompt: the client translates --prompt-file's path itself.
+  export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 fi
 ELECTRON_RUN_AS_NODE=1 exec "$PITWALL_NODE" "$PITWALL_CLI_JS" "$@"

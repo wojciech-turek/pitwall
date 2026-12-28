@@ -5,7 +5,7 @@
 <h1 align="center">Pitwall</h1>
 
 <p align="center">
-  <b>A Mac app for running many Claude Code agents at once, across all your projects.</b> Now on Windows too, in beta.<br>
+  <b>A Mac app for running many Claude Code agents at once, across all your projects</b>, with Codex as a second agent when you want it. Now on Windows too, in beta.<br>
   Every session gets its own worktree and the right git identity, and you can see at a glance which agent needs you.
 </p>
 
@@ -36,7 +36,7 @@ Like a pit wall in a race, you watch every car at once and only radio in when on
 → Drag sessions from the sidebar into a **split view** (up to 4 panes), browse and edit files, review diffs and send your comments back to the agent, and run each session's dev server in its own tab.
 
 **You hit your Claude limit in the middle of the work.**
-→ Your **5-hour and weekly usage** sits in the corner, for every Claude account you use. **Switch** moves your running sessions to another subscription (personal beside work, say) and they carry on the same conversations. Or let a stopped session **continue by itself** when the limit resets.
+→ Your **5-hour and weekly usage** sits in the corner, for every Claude account you use. **Switch** moves your running sessions to another subscription (personal beside work, say) and they carry on the same conversations. Or let a stopped session **continue by itself** when the limit resets. Or **continue it in Codex** right away, in the same worktree, with Codex's own usage tab beside Claude's.
 
 ## Screenshots
 
@@ -53,24 +53,42 @@ Like a pit wall in a race, you watch every car at once and only radio in when on
 - **Projects → folders → sessions.** A project (for example "Work" or "Personal") groups the folders and repos that share one git identity. Add folders with the folder picker. Each folder can run any number of sessions, and you can give each session a title.
 - **Real Claude Code in a real terminal.** The Claude tab is the actual `claude` CLI, with all your settings, plugins and skills. A Shell tab per session has the same identity and folder.
 - **Live status** from Claude Code hooks: working, needs you (permission prompts, questions), unread replies and errors. Hovering a session shows its last reply. **Mark as unread** keeps a session waiting for you, and **Mute notifications** quiets a whole project (its status still shows in the sidebar). A session's subagents hang under it, collapsible, with what each is doing.
-- **Agents starting agents.** Inside a session, Claude can run `pitwall new` to hand work to a helper. The helper gets its own branch and worktree and hangs under the session in the sidebar, and while the session that started it is still open, it only tells you when it needs you. `pitwall wait` prints the helper's full reply. Turn it off in Settings. macOS only.
+- **A built-in browser per session.** Every session has a **Browser** tab beside Claude and Shell: a real browser (Pitwall's own Chromium, so nothing to install, no Chrome and no extension) that the session's agent can use and that you can watch and use too.
+  - The agent (Claude Code or Codex) gets tools to open a page, read it, click, type, press keys, pick options, upload files, scroll, take screenshots it can see, run JavaScript, and read the console and the network (headers and bodies). They are shaped like Playwright's, so the models already know them, and they never ask for permission: they only reach the session's own browser. Pitwall serves them itself (an MCP server on `127.0.0.1`, which a session reaches only with its own token), so a session that doesn't use its browser runs nothing extra.
+  - It works while you look at something else: the agent's page runs off screen, and a dot on the tab shows it is being used. The agent never pulls you to the tab.
+  - Each session has its own cookies and logins, so parallel sessions' dev servers (all on localhost) never mix. They survive archiving and resuming, and are deleted 30 days after a session is archived.
+  - Nothing runs until the tab or a tool is used. A browser nobody looks at or uses for 15 minutes is closed and comes back on its page when it is next needed. The agent can close it (`browser_close`) or wipe its data (`browser_clear_data`); so can you, from the tab's ⋯ menu, which shows how much memory closing frees.
+  - Links that open a new window become tabs inside the Browser tab (up to 8), so sign-in pop-ups work. **Open DevTools** is in the ⋯ menu.
+  - A page's `alert`, `confirm` and `prompt` never open a window: they are answered at once (OK, or what the agent chose for the next one) and shown in a bar and to the agent.
+  - The Server tab's **Open localhost** opens the dev server here. **Let agents use the built-in browser** in Settings turns the tools off; the tab stays.
+- **Agents starting agents.** Inside a session, Claude can run `pitwall new` to hand work to a helper. The helper gets its own branch and worktree and hangs under the session in the sidebar, and while the session that started it is still open, it only tells you when it needs you. `pitwall wait` prints the helper's full reply. Turn it off in Settings. On Windows too, from Git Bash, PowerShell and cmd (see [What's different on Windows](#whats-different-on-windows)).
+- **Codex as a second agent.** New session lets you choose **Claude Code** or **Codex** (OpenAI's Codex CLI), when `codex` is installed; Claude is chosen each time the dialog opens.
+  - A Codex session works like a Claude one: worktree, identity, live status, notifications, the last reply on hover, subagent rows, resuming, Bypass permissions and `pitwall new`.
+  - Its tab and header say **Codex**.
+- **Continue in Codex, and back.** A Claude session stopped at its usage limit offers **Continue in Codex**; any session has **Continue in Codex** (or **Continue in Claude**) in its ⋯ menu and in the command palette.
+  - The other agent takes over in the same worktree and branch, on its active account.
+  - A conversation can't move between Claude and Codex, so the one taking over first reads a **handoff**: a file Pitwall makes from the other agent's record. It holds the requests, the replies, the commands run and the files changed, but not their output, plus the last request and the to-do list.
+  - Going back resumes the agent's own conversation, with a handoff of only what the other one did since.
+  - A session that's working switches when its turn ends; Cancel stops that.
 - **Bypass permissions, per session.** Tick **Bypass permissions** in New session and that session's Claude runs with `--permission-mode bypassPermissions` every time it starts, resumes or moves to another account (Claude forgets the mode on a resume, so Pitwall passes it each time). Its header shows **Bypass**. Helpers it starts with `pitwall new` run the same way; helpers of a normal session never do. The first time, Claude asks you to confirm.
 - **Command palette (⌘K).** Jump to any session, file, past session or action by typing; **⌘Enter** opens a session split to the right. **⌘P** opens a file in the current session.
 - **Split view.** Drag sessions from the sidebar onto the middle area. A preview shows whether it will split left, right, up or down, or replace the pane. You can have up to 4 panes, resize them, and the layout survives restarts.
 - **Files and changes.** Browse the session's files, edit and save them (⌘S), view split or unified diffs against the base branch, and see +/− counts in the sidebar. **Send to agent** pastes `@path` into the prompt. Select lines in a diff to comment on them, then **Send review to agent** pastes all your comments into the prompt at once.
 - **Drop files onto a terminal** from Finder or Cursor to paste their paths, as in Terminal.app.
 - **PR badges** (when `gh` is set up for the project): open, merged or closed, with checks status. Failing checks and unresolved review comments show above the terminal, and **Send to agent** pastes them into Claude's prompt. When a PR is merged, Pitwall offers to archive the session.
+- **Usage and accounts, per agent**: a **Claude** tab and a **Codex** tab. The Codex tab shows each Codex account's limits and plan as Codex reports them. They are refreshed when you open the tab, every 5 minutes while Codex sessions are open or the tab is in view, and soon after a Codex session replies. **Add account…**, **Switch** and a session's ⋯ work there as they do for Claude, with Codex accounts and Codex sessions.
 - **Claude usage meter and accounts**: your 5-hour and weekly subscription limits and when they reset. **Add account…** below the meters signs in to another Claude subscription (work beside personal) without signing the first one out; each account gets its own block, named by its email, the active one first. **Switch** makes another account the one new sessions start on and offers to move the running sessions too: idle ones restart on it and continue the same conversation, busy ones move when they finish. A session's ⋯ moves just that one, and a session stopped at a limit offers to switch to the account with the most room.
 - **Continue when a limit resets.** A session Claude stopped at a limit says so above its terminal and offers **Continue at 3:05 PM**. Click it, and Pitwall types `continue` at that time if the session is still idle.
 - **See what each session costs your Mac.** Hover a session for its CPU and memory. A session using a lot shows it on its row, and the title bar warns when the Mac runs short of memory or disk, with the biggest sessions one click away. Mac only, and only with tmux.
 - **Search and resume past sessions.** Find a session by its title or anything said in its Claude conversation, including archived ones, and bring an archived session back in its folder to continue the same conversation: on its branch if it still exists (or from its pushed copy), otherwise on a new branch from main. The clock button on a folder's row, **Continue a conversation**, lists that folder's archived sessions and the Claude conversations you ran there outside Pitwall (with plain `claude`); picking one of those continues it in a new session on a branch of its own, starting from the branch it was on (this needs Claude Code 2.1.257 or newer). Pitwall only reads the conversation files Claude already keeps.
-- **Setup, dev server and teardown commands per folder.** Setup (for example `pnpm install`) runs once in each new worktree; teardown (for example `docker compose down`) runs when you archive a session, before its folder is deleted. Archiving also stops processes the session left running, so nothing is left behind. A dev command (for example `pnpm dev`) runs in the session's own Server tab, with a button to open it in the browser. Each session gets its own block of 10 ports, starting at `$PITWALL_PORT`, so sessions' dev servers don't collide with each other. List gitignored files such as `.env.local` in a `.worktreeinclude` file and every new worktree gets a copy. A folder's **Clean up worktrees…** removes worktrees agents left behind outside Pitwall, but only merged ones with no changes. **Open in Cursor** opens a session's worktree in Cursor.
+- **Setup, dev server and teardown commands per folder.** Setup (for example `pnpm install`) runs once in each new worktree; teardown (for example `docker compose down`) runs when you archive a session, before its folder is deleted. Archiving also stops processes the session left running, so nothing is left behind. A dev command (for example `pnpm dev`) runs in the session's own Server tab, with a button to open it in the session's Browser tab. Each session gets its own block of 10 ports, starting at `$PITWALL_PORT`, so sessions' dev servers don't collide with each other. List gitignored files such as `.env.local` in a `.worktreeinclude` file and every new worktree gets a copy. A folder's **Clean up worktrees…** removes worktrees agents left behind outside Pitwall, but only merged ones with no changes. **Open in Cursor** opens a session's worktree in Cursor.
 
 ## Requirements
 
 - macOS on Apple silicon (for Windows, see [Windows (beta)](#windows-beta))
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude`), installed and logged in
 - `git`
+- Optional: [Codex CLI](https://developers.openai.com/codex) (`codex`), signed in, to run Codex sessions
 - Optional: `tmux` (`brew install tmux`). Without it, Pitwall keeps your agents running in its own background process, as it does on Windows.
 - To build: Node 24 and pnpm
 - Optional: the GitHub CLI `gh`, logged in to the accounts you use (`gh auth login`, once per account)
@@ -120,6 +138,7 @@ To update, download the new installer, quit Pitwall and run it (SmartScreen asks
 - **Updating stops running agents.** The host runs from the installed Pitwall, which an update replaces. Your sessions stay, and each agent resumes its conversation when you reopen Pitwall.
 - **Status hooks run in PowerShell.** Every hook starts Windows PowerShell, which takes about half a second. Claude waits for the hooks around each tool call, so tools feel a little slower than on a Mac.
 - **If PowerShell scripts can't run** (most often a Group Policy that forces an execution policy, common on managed PCs; also a scanner that makes them time out), Claude still works, but the session's status and usage don't update, and its header says so and why. `%APPDATA%\pitwall\host.log` has what PowerShell said.
+- **The `pitwall` command is a batch file in PowerShell and cmd** (`pitwall.cmd`; Git Bash, where Claude Code runs its commands, has its own script and no such limit). `cmd.exe` reads a batch file's arguments again, so there a first prompt with line breaks, quotes or characters like `&`, `|` and `%` goes in a file: `pitwall new "<title>" --prompt-file <path>`. Agents are told this.
 - **Teardown commands run in `cmd.exe`**, so write them for cmd (`docker compose down` works the same).
 - **A file in use in a worktree** (an editor's terminal there, an Explorer window) can keep Windows from deleting the folder when you archive. Archiving still finishes and tells you which folder to delete later.
 - **Notifications and the taskbar:** Windows notifications, a red count on the taskbar button and a flashing button when a session needs you, instead of the Dock badge.
@@ -128,7 +147,7 @@ To update, download the new installer, quit Pitwall and run it (SmartScreen asks
 ### Where things live on Windows
 
 - **The app:** `%LOCALAPPDATA%\Programs\pitwall`
-- **App data:** `%APPDATA%\pitwall`: state, session logs, helper scripts, and the host's log (`host.log`)
+- **App data:** `%APPDATA%\pitwall`: state, session logs, helper scripts, the `pitwall` command (`cli-bin`, first on a session's PATH), and the host's log (`host.log`)
 - **Worktrees:** `%USERPROFILE%\pitwall\worktrees\<folder>\<session>`
 - **The host:** a background `Pitwall.exe` process. It stops by itself 10 minutes after its last session ends.
 - **Dev builds** use `pitwall-dev` for the data and worktrees, and their own host.
@@ -155,6 +174,17 @@ To update, download the new installer, quit Pitwall and run it (SmartScreen asks
 - **Identity travels as environment variables.** Each session gets `GIT_SSH_COMMAND` (your key, with `IdentitiesOnly=yes`) and `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. The `gh` token is fetched with `gh auth token --user <account>` when the agent starts. It never appears in a command line, a file, or the app's UI.
 - **Worktrees** live in `~/pitwall/worktrees/<folder>/<session>`, on branches named `pitwall/<session>` (you can rename them).
 - **A Claude account is a config folder.** The default account is the folder Claude Code uses anyway (`~/.claude`). One you add gets a folder of its own in Pitwall's data folder, passed to Claude as `CLAUDE_CONFIG_DIR`; Claude Code keeps the login for it, as it does for the default one. Its history, settings, `CLAUDE.md`, commands, agents, skills and plugins are links to your default folder (on Windows, settings files are copies), and your user-level MCP servers are copied once, so an account differs only in who pays. Moving a session rewrites its environment and restarts Claude, which resumes the same conversation; anything Claude was running in the background stops. Between accounts in different organisations, Claude can't reuse its earlier thinking, so the first replies after a move reread the conversation and may use more tokens. A project that sets `CLAUDE_CONFIG_DIR` itself keeps that account.
+- **Codex sessions** run `codex` with Pitwall's hooks given on its command line, together with Codex's trust for exactly those hooks.
+  - Nothing is written to `~/.codex`, and hooks you haven't trusted stay off.
+  - They never use Codex's shared background server, so their commands get the session's identity.
+  - Codex can't be given a conversation id up front, so Pitwall records the one Codex reports and resumes it with `codex resume`.
+  - A Codex account is a `CODEX_HOME` folder. One you add links your default folder's `config.toml`, `AGENTS.md`, hooks, skills, plugins, prompts and conversations, never its login. On Windows the folders are junctions and the files are copies, as for Claude's accounts.
+  - On Windows Codex runs its hooks with cmd.exe, so Pitwall's hook command is `%PITWALL_CODEX_HOOK%`, which the session's environment sets to the PowerShell hook. It's tried before each start, as Claude's is, and Codex starts without it if an execution policy blocks it.
+- **Continue in Codex / Claude** restarts the session's agent in place, as moving to another account does.
+  - Before that, Pitwall writes `handoff/handoff.md` in the session's folder from the other agent's record: Claude's transcript, or Codex's rollout. Since the last switch, if the agent taking over resumes its own conversation.
+  - The agent is then started with one line telling it to read that file. Both agents read it without asking, outside the worktree.
+  - Codex's events are marked as Codex's, so a late goodbye from the agent that was stopped never changes the session's status or conversation.
+- **Codex usage** comes from Codex itself: Pitwall asks `codex app-server` for each account's limits. Codex makes that request with the account's own login, as its `/status` does.
 - **Usage numbers** come from the `rate_limits` that Claude Code passes to its status line command. Pitwall reads no Keychain entries and makes no API calls. If you have your own status line, Pitwall runs it too, so you still see it.
 
 ## Privacy and safety
@@ -165,10 +195,11 @@ Pitwall:
 - never edits `~/.ssh/config`, `~/.gitconfig`, `~/.claude/settings.json` or `~/.claude.json`. Claude Code itself records folder trust in `~/.claude.json`;
 - never touches your own tmux server;
 - never stores your GitHub token;
+- never reads, copies or stores a Codex login, and writes nothing into `~/.codex` (Codex itself records folder trust and settings there, as it always does);
 - never reads, copies or stores a Claude login, and writes nothing into `~/.claude`: an added account only links to it. From `~/.claude.json` it reads who is signed in and, for an account you add, your MCP servers and whether a folder is trusted;
 - never deletes work without asking.
 
-Everything stays on your computer. Pitwall has no telemetry and no account. Apart from the `gh` calls behind PR badges, the one network request it makes itself is this: about once a day it asks GitHub for the list of Pitwall releases, to tell you about updates. It sends nothing about you or your work. Turn it off in Settings (**Check for updates on GitHub**).
+Everything stays on your computer. Pitwall has no telemetry and no account. Apart from the `gh` calls behind PR badges, and the usage Codex looks up for its tab (through Codex, when Codex is installed: at start, and while you use Codex or look at its tab), the one network request it makes itself is this: about once a day it asks GitHub for the list of Pitwall releases, to tell you about updates. It sends nothing about you or your work. Turn it off in Settings (**Check for updates on GitHub**).
 
 ## Keyboard shortcuts
 
@@ -197,7 +228,11 @@ On Windows the same shortcuts use Ctrl instead of ⌘ (`Ctrl+K`, `Ctrl+Enter`, �
 
 - **Claude asks to trust every new worktree.** Answer it once per session, in the terminal.
 - **Unsaved file edits live in memory.** Unsaved changes are lost when you quit the app, so save with ⌘S first.
-- **Denying a permission can leave a session on Working.** Claude Code reports nothing when you answer "No", so press Esc to clear it.
+- **Denying a permission can leave a session on Working.** Claude Code reports nothing when you answer "No", so press Esc to clear it. (Codex does report it.)
+- **Search and Continue a conversation read Claude's conversations only.** A Codex session is still found by its title. **Continue when a limit resets** is for Claude sessions only.
+- **A handoff isn't the conversation itself.** The agent taking over gets the requests, the replies, the commands and the files changed, not the tool output or its reasoning. A very long conversation keeps its start and its most recent part. Pitwall can't tell when Codex hits its own limit, so going back to Claude is always from the ⋯ menu.
+- **Codex on Windows hasn't been tried with real Codex yet**, only with Pitwall's stand-in for it.
+- **Codex has no "add to my instructions" option.** If your Codex `config.toml` sets `developer_instructions`, Pitwall leaves them alone, and Codex sessions aren't told about the `pitwall` command.
 - **Identity changes apply when an agent restarts.** After editing a project, exit Claude in a session and press Enter.
 - **A pane that moves when you split or close another one is redrawn.** Open files keep their unsaved text, but lose undo history.
 - **Archiving stops what the session started, unless it fully detached.** Processes that leave the session (e.g. Docker containers) aren't stopped automatically; that's what the teardown command is for.

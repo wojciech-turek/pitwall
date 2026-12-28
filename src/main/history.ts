@@ -1,6 +1,6 @@
 import { open, readdir, stat, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
-import { DEFAULT_SETTINGS, type AppSettings, type AppSnapshot, type HistoryHit, type Session } from '@shared/types'
+import { agentOf, DEFAULT_SETTINGS, type AppSettings, type AppSnapshot, type HistoryHit, type Session } from '@shared/types'
 import { defaultAccountDir, sessionConfigDir } from './accounts'
 
 export type { HistoryHit }
@@ -52,7 +52,8 @@ export function historySources(
       session: s, archived, updatedAt,
       projectName: project?.name ?? '',
       subProjectName: sp?.name ?? '',
-      configDir: project ? sessionConfigDir(project, s, ctx) : defaultAccountDir(ctx)
+      // A session running Codex now still has its Claude conversations (from before a switch) under Claude's folder.
+      configDir: project ? sessionConfigDir(project, agentOf(s) === 'codex' ? { agent: 'claude' } : s, ctx) : defaultAccountDir(ctx)
     }
   }
   return [

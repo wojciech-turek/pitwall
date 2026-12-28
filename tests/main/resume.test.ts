@@ -183,6 +183,24 @@ describe('resumeSession', () => {
     expect('account' in get(s.id)).toBe(false)
   })
 
+  test.skipIf(WINDOWS)("a Codex session brought back from the archive takes Codex's active account, never Claude's", async () => {
+    const { sp } = await addRepo()
+    const res = await manager.start(input(sp, { agent: 'codex' }), () => {})
+    if (!res.ok) throw new Error(res.error)
+    const s = get(res.sessionId)
+    await archive(s)
+    const codexAcct = { id: 'cdx_abcdefgh', dir: join(t.tmp, 'codex-accounts', 'cdx_abcdefgh'), addedAt: 1 }
+    await store.update((d) => {
+      d.settings.claudeAccounts = [{ id: 'a1', dir: join(t.tmp, 'claude-accounts', 'a1'), addedAt: 1 }]
+      d.settings.activeAccount = 'a1'
+      d.settings.codexAccounts = [codexAcct]
+      d.settings.activeCodexAccount = 'cdx_abcdefgh'
+    })
+    expect((await manager.resume(s.id, 'rq', () => {})).ok).toBe(true)
+    expect(get(s.id).account).toBe('cdx_abcdefgh')
+    expect(await readFile(join(sessionDir(t.paths, s.id), 'env.sh'), 'utf8')).toContain('CODEX_HOME=')
+  })
+
   test('a bypass session brought back from the archive keeps bypass', async () => {
     const { sp } = await addRepo()
     const s = await startOne(sp, { bypassPermissions: true })

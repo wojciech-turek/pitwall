@@ -456,3 +456,68 @@ describe('subagent runs', () => {
     expect(o).toMatchObject({ lastEventAt: 777, firstEventSeen: true, claudeSessionId: 'S' })
   })
 })
+
+describe('Codex sessions (sequences seen with Codex CLI 0.177.4)', () => {
+  const at = (s: SessionRuntime) => displayStatus(s, 0)
+  test('a launch goes straight to idle: Codex reports nothing until it takes a prompt', () => {
+    const o = r(rt({ activity: 'exited' }), 'pitwall:launch', { mode: 'new', agent: 'codex' })
+    expect(o.activity).toBe('idle')
+    expect(at(o)).toBe('read')
+    expect(o.firstEventSeen).toBe(false)
+    // A resume too: Codex's SessionStart(resume) comes with the next prompt.
+    expect(r(rt({ activity: 'exited' }), 'pitwall:launch', { mode: 'resume', agent: 'codex' }).activity).toBe('idle')
+    // Claude's launch still waits for its SessionStart.
+    expect(r(rt({ activity: 'exited' }), 'pitwall:launch', { mode: 'new' }).activity).toBe('starting')
+  })
+  test('a launch with a first prompt (`pitwall new --prompt`) is starting, then working until the reply', () => {
+    const o = fold([
+      ['pitwall:launch', { mode: 'new', agent: 'codex', prompt: true }], ['pitwall:prompt-pending'],
+      ['SessionStart', { src: 'startup', sid: 'c1', agent: 'codex' }], ['UserPromptSubmit', { sid: 'c1', agent: 'codex' }]
+    ], rt({ activity: 'exited' }))
+    expect(o.activity).toBe('working')
+    const done = r(o, 'Stop', { msg: 'done', t: 5000, agent: 'codex' })
+    expect(done).toMatchObject({ activity: 'idle', lastMessage: 'done', claudeSessionId: 'c1' })
+  })
+  test('an approval → Needs you; answering "No" sends Interrupt → idle', () => {
+    const asked = fold([['UserPromptSubmit'], ['PreToolUse', { tool: 'Bash' }], ['PermissionRequest', { tool: 'Bash' }]])
+    expect(asked).toMatchObject({ activity: 'needs_input', needsInput: 'permission' })
+    const denied = r(asked, 'Interrupt')
+    expect(denied.activity).toBe('idle')
+    expect(denied.needsInput).toBeUndefined()
+    // Interrupt while idle changes nothing.
+    expect(r(rt({ activity: 'idle' }), 'Interrupt').activity).toBe('idle')
+  })
+  test('/quit: SessionEnd (reason other) → exited', () => {
+    expect(r(rt({ activity: 'idle' }), 'SessionEnd', { reason: 'other' }).activity).toBe('exited')
+  })
+})
+
+describe('a session that switches agent ("Continue in Codex", "Continue in Claude")', () => {
+  test('after a Codex launch, a late goodbye from the Claude it replaced changes nothing (and the other way round)', () => {
+    const codex = fold([
+      ['SessionStart', { src: 'startup', sid: 'claude-1' }], ['Stop', { msg: 'claude said' }],
+      ['pitwall:launch', { mode: 'new', agent: 'codex', prompt: true }], ['pitwall:prompt-pending'],
+      ['SessionStart', { src: 'startup', sid: 'codex-1', agent: 'codex' }], ['UserPromptSubmit', { sid: 'codex-1', agent: 'codex' }]
+    ], rt({ activity: 'exited' }))
+    expect(codex).toMatchObject({ activity: 'working', agent: 'codex', claudeSessionId: 'codex-1' })
+    // Claude's SessionEnd, written after Codex started: ignored, conversation id and all.
+    const late = r(codex, 'SessionEnd', { reason: 'other', sid: 'claude-1' })
+    expect(late).toBe(codex)
+    const back = fold([
+      ['pitwall:launch', { mode: 'resume', prompt: true }], ['pitwall:prompt-pending'],
+      ['SessionStart', { src: 'resume', sid: 'claude-1' }], ['UserPromptSubmit', { sid: 'claude-1' }]
+    ], codex)
+    expect(back).toMatchObject({ activity: 'working', agent: 'claude', claudeSessionId: 'claude-1' })
+    expect(r(back, 'Stop', { msg: 'late', agent: 'codex' })).toBe(back)
+  })
+  test("the limit Claude stopped at isn't Codex's: a launch of the other agent clears it; the same agent's keeps it", () => {
+    const limited = fold([['pitwall:launch', { mode: 'new' }], ['SessionStart', { sid: 'c' }], ['StopFailure', { err: 'rate_limit' }]], rt({ activity: 'exited' }))
+    expect(limited.limitHit).toBe(true)
+    expect(r(limited, 'pitwall:launch', { mode: 'resume' }).limitHit).toBe(true)
+    expect(r(limited, 'pitwall:launch', { mode: 'new', agent: 'codex', prompt: true }).limitHit).toBeUndefined()
+  })
+  test('events from before any launch was seen are all taken (logs from before agents were told apart)', () => {
+    const o = fold([['SessionStart', { sid: 'x', agent: 'codex' }], ['UserPromptSubmit', {}]])
+    expect(o.activity).toBe('working')
+  })
+})

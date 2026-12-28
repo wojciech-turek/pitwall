@@ -1,13 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { defaultAccountDir, isPinned, sessionAccountId, DEFAULT_ACCOUNT_ID, type AccountCtx } from '../accounts'
+import { addedAccounts, agentDefaultDir, isPinned, sessionAccountId, DEFAULT_ACCOUNT_ID, type AccountCtx } from '../accounts'
 import { copyProjectEntry, profileFile } from '../account-folders'
 import { writeFileAtomic } from '../atomic'
 import type { Store } from '../store'
 import { STATUSLINE_FILE } from '../usage'
 import type { ContinueScheduler, Timers } from './continue-at'
 import type { SessionManager } from './manager'
-import type { AppSnapshot, HookEvent, Project, Session, SessionView } from '@shared/types'
+import { agentOf, AGENT_NAME, type AgentKind, type AppSnapshot, type HookEvent, type Project, type Session, type SessionView } from '@shared/types'
 
 /** How long a moved session may take to start on its new account before it is shown as waiting (a sign-in or trust prompt). */
 export const WAIT_MS = 60_000
@@ -27,17 +27,20 @@ interface Deps {
   /** A session's events so far, oldest first (to see what happened to a move while Pitwall was closed). */
   readEvents: (sessionId: string) => Promise<HookEvent[]>
   /** An account's label (its email), for messages. */
-  labelFor: (accountId: string) => Promise<string>
+  labelFor: (accountId: string, agent: AgentKind) => Promise<string>
   /** Claude was restarted in this session: its terminal should attach again. */
   onRestarted?: (sessionId: string) => void
   timers?: Timers
 }
 
 /**
- * Moves running sessions from one Claude account to another, keeping their conversations: once a session is idle,
- * its account changes, its files are rewritten and its Claude is restarted, which resumes the same conversation on
- * the new account. If that resume fails, the session goes back to the account it came from (never a new
- * conversation). A session's project that sets its own CLAUDE_CONFIG_DIR is never moved.
+ * Moves running sessions from one account to another of their agent's, keeping their conversations: once a session
+ * is idle, its account changes, its files are rewritten and its agent is restarted, which resumes the same
+ * conversation on the new account. If that resume fails, the session goes back to the account it came from (never a
+ * new conversation). A session's project that sets its own CLAUDE_CONFIG_DIR (Codex: CODEX_HOME) is never moved.
+ *
+ * Claude says it started there with SessionStart. Codex reports nothing until its next prompt, so its launcher checks
+ * the new account can see the conversation first: its pitwall:launch is the start, its pitwall:move-failed the failure.
  *
  * What is saved on the session, so it survives a restart of Pitwall: `moveTo` (waiting to move) and `movedFrom`
  * (restarted on the new account, not yet seen to start there).
@@ -93,20 +96,21 @@ export class AccountMover {
   /** Moves the session to `target` now if it is idle, else when it next is. The account it is on already cancels a pending move. */
   request(sessionId: string, target: string): Promise<void> {
     return this.chain(sessionId, async () => {
-      const { project } = this.find(sessionId)
-      if (isPinned(project)) throw new Error("This session's project sets its own Claude account.")
-      if (!this.accountExists(target)) throw new Error('Account not found.')
+      const { project, session } = this.find(sessionId)
+      const agent = agentOf(session)
+      if (isPinned(project, agent)) throw new Error(`This session's project sets its own ${AGENT_NAME[agent]} account.`)
+      if (!this.accountExists(agent, target)) throw new Error('Account not found.')
       await this.setMoveTo(sessionId, target === this.currentId(sessionId) ? undefined : target)
       await this.tryMove(sessionId)
     })
   }
 
-  /** Every unpinned live session on another account: how many would move now (idle) and how many when they finish. */
-  countMovable(target: string): { now: number; later: number } {
+  /** Every unpinned live session of the agent on another account: how many would move now (idle) and how many when they finish. */
+  countMovable(target: string, agent: AgentKind = 'claude'): { now: number; later: number } {
     const views = this.views()
     let now = 0
     let later = 0
-    for (const s of this.movable(target)) {
+    for (const s of this.movable(target, agent)) {
       if (ready(views.get(s.id))) now++
       else later++
     }
@@ -114,10 +118,10 @@ export class AccountMover {
   }
 
   /** request() for each of them. */
-  async requestAll(target: string): Promise<{ now: number; later: number }> {
-    if (!this.accountExists(target)) throw new Error('Account not found.')
-    const count = this.countMovable(target)
-    await Promise.all(this.movable(target).map((s) => this.request(s.id, target).catch(() => undefined)))
+  async requestAll(target: string, agent: AgentKind = 'claude'): Promise<{ now: number; later: number }> {
+    if (!this.accountExists(agent, target)) throw new Error('Account not found.')
+    const count = this.countMovable(target, agent)
+    await Promise.all(this.movable(target, agent).map((s) => this.request(s.id, target).catch(() => undefined)))
     return count
   }
 
@@ -125,8 +129,9 @@ export class AccountMover {
    * `target` became the active account: sessions already on it stop waiting to move away (switching back cancels).
    * Sessions on other accounts are untouched.
    */
-  async settleOn(target: string): Promise<void> {
-    const here = this.deps.store.state.sessions.filter((s) => s.archivedAt === undefined && s.moveTo !== undefined && this.currentId(s.id) === target)
+  async settleOn(target: string, agent: AgentKind = 'claude'): Promise<void> {
+    const here = this.deps.store.state.sessions.filter((s) =>
+      s.archivedAt === undefined && agentOf(s) === agent && s.moveTo !== undefined && this.currentId(s.id) === target)
     await Promise.all(here.map((s) => this.cancel(s.id).catch(() => undefined)))
   }
 
@@ -165,8 +170,8 @@ export class AccountMover {
     return { session, project }
   }
 
-  private accountExists(id: string): boolean {
-    return id === DEFAULT_ACCOUNT_ID || (this.deps.store.state.settings.claudeAccounts ?? []).some((a) => a.id === id)
+  private accountExists(agent: AgentKind, id: string): boolean {
+    return id === DEFAULT_ACCOUNT_ID || addedAccounts(agent, this.deps.store.state.settings).some((a) => a.id === id)
   }
 
   /** The id of the account the session runs on; null when its project is pinned (or the session is gone). */
@@ -176,18 +181,18 @@ export class AccountMover {
     return s && project ? sessionAccountId(project, s, this.ctx()) : null
   }
 
-  private dirOf(accountId: string): string {
-    const acct = (this.deps.store.state.settings.claudeAccounts ?? []).find((a) => a.id === accountId)
-    return acct ? acct.dir : defaultAccountDir(this.ctx())
+  private dirOf(agent: AgentKind, accountId: string): string {
+    const acct = addedAccounts(agent, this.deps.store.state.settings).find((a) => a.id === accountId)
+    return acct ? acct.dir : agentDefaultDir(agent, this.ctx())
   }
 
   private views(): Map<string, SessionView> {
     return new Map(this.deps.manager.snapshot().sessions.map((s) => [s.id, s]))
   }
 
-  private movable(target: string): Session[] {
+  private movable(target: string, agent: AgentKind): Session[] {
     return this.deps.store.state.sessions.filter((s) => {
-      if (s.archivedAt !== undefined) return false
+      if (s.archivedAt !== undefined || agentOf(s) !== agent) return false
       const id = this.currentId(s.id)
       return id !== null && id !== target
     })
@@ -229,9 +234,11 @@ export class AccountMover {
     const s = this.session(id)
     if (!s || s.moveTo === undefined) return
     const current = this.currentId(id)
-    if (current === null || current === s.moveTo || !this.accountExists(s.moveTo)) return this.setMoveTo(id, undefined)
+    if (current === null || current === s.moveTo || !this.accountExists(agentOf(s), s.moveTo)) return this.setMoveTo(id, undefined)
     // Still not seen to start where it was last moved to: the next move waits, so "where it came from" stays true.
     if (s.movedFrom !== undefined) return
+    // A switch of agent is waiting too: it goes first (and drops this move, which was for the agent it leaves).
+    if (s.switchTo !== undefined) return
     const view = this.views().get(id)
     if (!ready(view)) return
     await this.move(s, current, s.moveTo, !!view?.limitHit)
@@ -239,11 +246,13 @@ export class AccountMover {
 
   private async move(s: Session, from: string, to: string, limitHit: boolean): Promise<void> {
     const { home } = this.deps
+    const claude = agentOf(s) === 'claude'
     await this.deps.continueAt.cancel(s.id).catch(() => undefined)
     // The folder's trust and allowed tools go with it, so Claude doesn't stop at the trust prompt there. Only into an
     // added account's profile: Pitwall never edits the default one (~/.claude.json), where Claude asks again if it must.
-    if (to !== DEFAULT_ACCOUNT_ID) {
-      const [source, dest] = [profileFile(this.dirOf(from), home), profileFile(this.dirOf(to), home)]
+    // (Codex accounts share one config.toml, where Codex keeps folder trust: nothing to copy.)
+    if (claude && to !== DEFAULT_ACCOUNT_ID) {
+      const [source, dest] = [profileFile(this.dirOf('claude', from), home), profileFile(this.dirOf('claude', to), home)]
       for (const folder of this.trustFolders(s)) await copyProjectEntry(source, dest, folder).catch(() => undefined)
     }
     await this.patch(s.id, (x) => {
@@ -252,7 +261,7 @@ export class AccountMover {
       x.movedFrom = from
       delete x.moveTo
     })
-    if (limitHit) this.continueAfter.add(s.id)
+    if (limitHit && claude) this.continueAfter.add(s.id)
     try {
       await this.dropUsageReport(s.id)
       await this.writeMarker(s.id, from)
@@ -302,6 +311,13 @@ export class AccountMover {
     // (The launcher stamps its events to the second.)
     const since = Math.floor(written / 1000) * 1000
     const events = (await this.deps.readEvents(id).catch(() => [])).filter((e) => e.t >= since)
+    if (agentOf(s) === 'codex') {
+      // Codex's launcher logs move-failed instead of launching, or launches once the conversation is known to be there.
+      const names = events.map((e) => e.e)
+      if (names.includes('pitwall:move-failed')) return this.fail(id)
+      if (names.includes('pitwall:launch')) return this.finish(id)
+      return this.relaunchMoved(id)
+    }
     const launch = events.map((e) => e.e).lastIndexOf('pitwall:launch')
     if (launch < 0) return this.relaunchMoved(id)
     const after = events.slice(launch).map((e) => e.e)
@@ -332,7 +348,7 @@ export class AccountMover {
     if (!s || !project) return
     const to = sessionAccountId(project, s, this.ctx()) ?? DEFAULT_ACCOUNT_ID
     await this.revert(id)
-    const label = await this.deps.labelFor(to).catch(() => to)
+    const label = await this.deps.labelFor(to, agentOf(s)).catch(() => to)
     // Kept on the session until dismissed (an ordinary error is wiped by the next event from the restarted Claude).
     this.failed.add(id)
     this.deps.manager.updateSessionExtras(id, { moveError: `Couldn't continue this conversation on ${label}.` })
@@ -384,11 +400,14 @@ export class AccountMover {
   // ---- what happens next -------------------------------------------------------------
 
   private onEvent(id: string, e: HookEvent): void {
-    if (e.e !== 'SessionStart' && e.e !== 'pitwall:move-failed') return
-    if (this.session(id)?.movedFrom === undefined) return
+    const s = this.session(id)
+    if (s?.movedFrom === undefined) return
+    // Started on the new account: Claude's SessionStart, or Codex's launch (see the class comment).
+    const started = agentOf(s) === 'codex' ? 'pitwall:launch' : 'SessionStart'
+    if (e.e !== started && e.e !== 'pitwall:move-failed') return
     void this.chain(id, async () => {
       if (this.session(id)?.movedFrom === undefined) return
-      await (e.e === 'SessionStart' ? this.finish(id) : this.fail(id))
+      await (e.e === started ? this.finish(id) : this.fail(id))
     }).catch(() => undefined)
   }
 
@@ -408,7 +427,7 @@ export class AccountMover {
  * Idle at its prompt (or its Claude has exited), with no subagent at work: restarting it interrupts nothing. Stopped
  * at a usage limit, its subagents don't count: they run on the same account, so they are stopped too.
  */
-function ready(v: SessionView | undefined): boolean {
+export function ready(v: SessionView | undefined): boolean {
   if (!v) return false
   if (v.status !== 'read' && v.status !== 'unread' && v.status !== 'exited') return false
   if (v.limitHit) return true

@@ -4,20 +4,21 @@ import { switchPrompt } from '../../state/accounts'
 import { cleanIpcError } from '../../state/errors'
 import { useToast } from '../../state/toast'
 import { useUi } from '../../state/ui'
+import type { AgentKind } from '@shared/types'
 
 /**
  * After Switch (the account is the active one already), when sessions are running on another account: move them too,
  * or leave them where they are.
  */
-export default function SwitchAccountDialog({ accountId, label, now, later }: {
-  accountId: string; label: string; now: number; later: number
+export default function SwitchAccountDialog({ accountId, label, now, later, agent = 'claude' }: {
+  accountId: string; label: string; now: number; later: number; agent?: AgentKind
 }): React.JSX.Element {
   const closeDialog = useUi((s) => s.closeDialog)
   const [busy, setBusy] = useState(false)
-  const p = switchPrompt(label, { now, later })
+  const p = switchPrompt(label, { now, later }, agent)
   const move = (): void => {
     setBusy(true)
-    void window.pitwall.setActiveAccount(accountId, true)
+    void window.pitwall.setActiveAccount(accountId, true, agent)
       .then(closeDialog, (e) => { useToast.getState().show(cleanIpcError(e)); setBusy(false) })
   }
   return (

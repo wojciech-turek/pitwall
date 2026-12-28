@@ -88,7 +88,7 @@ export class AccountsService {
     const byKey = new Map<string, number>()
     const bump = (m: Map<string, number>, k: string): void => { m.set(k, (m.get(k) ?? 0) + 1) }
     for (const s of st.sessions) {
-      if (s.archivedAt !== undefined) continue
+      if (s.archivedAt !== undefined || s.agent === 'codex') continue // (Codex sessions run on Codex accounts)
       const project = st.projects.find((p) => p.id === st.subProjects.find((x) => x.id === s.subProjectId)?.projectId)
       if (!project) continue
       const id = sessionAccountId(project, s, ctx)

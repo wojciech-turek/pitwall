@@ -5,15 +5,17 @@ import { cleanIpcError } from '../../state/errors'
 import { useSnapStore } from '../../state/snapshot'
 import { useUi } from '../../state/ui'
 import { disposeTerminal } from '../../terminal/termCache'
+import type { AgentKind } from '@shared/types'
 
 /**
- * Signing in to a Claude account, in a terminal running `claude auth login` in that account's own folder. For a new
- * account (`addId`), the account is listed once someone has signed in; closing the dialog before that discards it.
- * For an account already added (`accountId`), this signs in to it again.
+ * Signing in to an account, in a terminal running the agent's sign-in (`claude auth login`, or `codex login`) in that
+ * account's own folder. For a new account (`addId`), the account is listed once someone has signed in; closing the
+ * dialog before that discards it. For an account already added (`accountId`), this signs in to it again.
  */
-export default function AddAccountDialog({ termId, addId, accountId, label }: {
-  termId: string; addId?: string; accountId?: string; label?: string
+export default function AddAccountDialog({ termId, addId, accountId, label, agent = 'claude' }: {
+  termId: string; addId?: string; accountId?: string; label?: string; agent?: AgentKind
 }): React.JSX.Element {
+  const name = agent === 'codex' ? 'Codex' : 'Claude'
   const closeDialog = useUi((s) => s.closeDialog)
   const settings = useSnapStore((s) => s.snap?.settings)
   const [error, setError] = useState<string | null>(null)
@@ -44,10 +46,10 @@ export default function AddAccountDialog({ termId, addId, accountId, label }: {
   useEffect(() => window.pitwall.onTermExit((id, kind) => { if (id === termId && kind === 'claude') finish() }), [termId])
 
   return (
-    <Dialog title={addId ? 'Add a Claude account' : `Sign in to ${label ?? 'this account'}`} testId="add-account-dialog" onClose={cancel} width={720}>
+    <Dialog title={addId ? `Add a ${name} account` : `Sign in to ${label ?? 'this account'}`} testId="add-account-dialog" onClose={cancel} width={720}>
       <p className="dialog-note">
-        Claude opens your browser to sign in. {addId ? 'Signing in here never signs your other accounts out.' : ''} Pitwall
-        doesn't see or store the login: Claude Code keeps it.
+        {name} opens your browser to sign in. {addId ? 'Signing in here never signs your other accounts out.' : ''} Pitwall
+        doesn't see or store the login: {agent === 'codex' ? 'Codex' : 'Claude Code'} keeps it.
       </p>
       {error
         ? <div className="banner error" role="alert" data-testid="add-account-error">{error}</div>

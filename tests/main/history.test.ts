@@ -158,6 +158,14 @@ describe('historySources', () => {
     expect(byId({ CLAUDE_CONFIG_DIR: '/app/claude' }).b.configDir).toBe('/app/claude')
     expect(byId({ CLAUDE_CONFIG_DIR: '/app/claude' }).a.configDir).toBe('/home/me/work-claude')
   })
+
+  test.skipIf(WINDOWS)("a session running Codex now (after a switch): its Claude conversations are looked for in Claude's folder", () => {
+    const codex: SessionView = {
+      ...session('x', { subProjectId: 'sp_b', agent: 'codex', account: 'cdx_aaaaaaaa', pastClaudeIds: ['c-1'] }), status: 'read'
+    }
+    const snap = { projects: [project('p2')], subProjects: [sub('sp_b', 'p2')], sessions: [codex], archived: [] }
+    expect(historySources(snap, '/home/me', {})[0].configDir).toBe('/home/me/.claude')
+  })
 })
 
 describe('SessionHistory', () => {

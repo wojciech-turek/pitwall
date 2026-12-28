@@ -3,7 +3,7 @@ import { chmod, lstat, rm } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import type { AppSnapshot, DisplayStatus, SessionView } from '@shared/types'
 import type { SessionManager } from '../sessions/manager'
-import { cliToken } from './auth'
+import { cliToken, isNamedPipe } from './auth'
 
 export type CliManager = Pick<SessionManager, 'snapshot' | 'onSnapshot' | 'start'> & {
   sendText(id: string, text: string): Promise<void>
@@ -25,7 +25,8 @@ const fail = (error: string): Reply => ({ ok: false, error })
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 
 /**
- * Lets a session ask Pitwall to start, list, watch and message other sessions, over a unix socket in the data dir.
+ * Lets a session ask Pitwall to start, list, watch and message other sessions, over a unix socket in the data dir
+ * (on Windows a named pipe: see cliSocketPath).
  * One JSON line in, one JSON line out, then the connection ends. A session proves itself with an HMAC token only
  * Pitwall (and the session it was given to) can make, and can only reach its own folder's sessions.
  */
@@ -39,8 +40,10 @@ export class CliServer {
   }
 
   async start(): Promise<void> {
+    // A named pipe (Windows) is gone with the process that made it: nothing to clear, and no file mode to set.
+    const pipe = isNamedPipe(this.deps.socketPath)
     // Clear only an old socket (left by a crash); never delete some other file that happens to be there.
-    const old = await lstat(this.deps.socketPath).catch((e: NodeJS.ErrnoException) => {
+    const old = pipe ? null : await lstat(this.deps.socketPath).catch((e: NodeJS.ErrnoException) => {
       if (e.code === 'ENOENT') return null
       throw e
     })
@@ -58,7 +61,7 @@ export class CliServer {
         resolve()
       })
     })
-    if (process.platform !== 'win32') await chmod(this.deps.socketPath, 0o600)
+    if (!pipe && process.platform !== 'win32') await chmod(this.deps.socketPath, 0o600)
   }
 
   async stop(): Promise<void> {
@@ -68,7 +71,7 @@ export class CliServer {
     this.sockets.clear()
     if (!server) return // never started: the path may hold someone else's file
     await new Promise<void>((resolve) => server.close(() => resolve()))
-    await rm(this.deps.socketPath, { force: true }).catch(() => {})
+    if (!isNamedPipe(this.deps.socketPath)) await rm(this.deps.socketPath, { force: true }).catch(() => {})
   }
 
   private connection(c: Socket): void {
@@ -172,9 +175,12 @@ export class CliServer {
   private async newSession(caller: SessionView, args: Record<string, unknown>): Promise<Reply> {
     const title = args.title
     if (typeof title !== 'string' || !title.trim() || title.length > 200) return fail('A title (1 to 200 characters) is required.')
+    // Without --agent, the helper runs its parent's agent (the starter decides). Codex only where it's installed.
+    const agent = args.agent === 'claude' || args.agent === 'codex' ? args.agent : undefined
     const res = await this.deps.manager.start({
       requestId: randomUUID(), subProjectId: caller.subProjectId, title, branchMode: 'new',
-      branch: str(args.branch) ?? '', baseBranch: str(args.base), createdBy: caller.id, initialPrompt: str(args.prompt)
+      branch: str(args.branch) ?? '', baseBranch: str(args.base), createdBy: caller.id, initialPrompt: str(args.prompt),
+      ...(agent ? { agent } : {})
     }, () => {})
     if (!res.ok) return fail(res.error)
     const s = this.deps.manager.snapshot().sessions.find((x) => x.id === res.sessionId)

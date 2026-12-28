@@ -1,7 +1,7 @@
-# Pitwall hook for Windows: reads a Claude Code hook payload on stdin and appends one compact JSON line to the events
-# file, the same line resources/bin/pitwall-hook writes with jq.
-# Usage (exec form in hooks.json):
-#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File pitwall-hook.ps1 <eventsFile> <pitwallSessionId>
+# Pitwall hook for Windows: reads a Claude Code (or Codex) hook payload on stdin and appends one compact JSON line to
+# the events file, the same line resources/bin/pitwall-hook writes with jq.
+# Usage (exec form in hooks.json; Codex runs it through cmd.exe, with "codex" last):
+#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File pitwall-hook.ps1 <eventsFile> <pitwallSessionId> [codex]
 # Always exits 0 and never writes to stdout: on Windows a failing PreToolUse/PermissionRequest hook can block the call.
 # Written for Windows PowerShell 5.1 (every Windows 10/11 has it); also runs in PowerShell 7.
 
@@ -86,6 +86,8 @@ function Test-Missing($v) {
 try {
   $file = [string]$args[0]
   $c = [string]$args[1]
+  # "codex": the line says the event is Codex's.
+  $agent = [string]$args[2]
   if (-not $file) { exit 0 }
 
   # Raw bytes: the console's code page would garble anything that isn't ASCII.
@@ -141,7 +143,8 @@ try {
     ',"err":' + (Format-Json $err) +
     ',"aid":' + (Format-Json (Get-Field $p 'agent_id')) +
     ',"at":' + (Format-Json (Get-Field $p 'agent_type')) +
-    ',"desc":' + (Format-Json $desc) + '}'
+    ',"desc":' + (Format-Json $desc) +
+    $(if ($agent -eq 'codex') { ',"agent":"codex"' } else { '' }) + '}'
   $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($line + "`n")
 
   $dir = [System.IO.Path]::GetDirectoryName($file)

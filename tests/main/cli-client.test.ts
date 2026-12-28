@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { exitCodeFor, parseArgs, run, USAGE } from '../../src/cli/index'
+import { exitCodeFor, parseArgs, promptPath, run, USAGE } from '../../src/cli/index'
 
 describe('pitwall client: parseArgs', () => {
   test('new: title, prompt, branch, base, json', () => {
@@ -33,6 +33,31 @@ describe('pitwall client: parseArgs', () => {
   })
   test('--help says how to wait without hitting the caller\'s own command timeout', () => {
     expect(USAGE.replace(/\s+/g, ' ')).toContain('`pitwall wait` blocks until the session finishes; give it a `--timeout` shorter than your command timeout and run it again if it times out (exit 124).')
+  })
+})
+
+describe('pitwall client: promptPath', () => {
+  const none = (): string => { throw new Error('no cygpath') }
+  test('macOS: every path as given, and nothing is run', () => {
+    const ran: string[] = []
+    expect(promptPath('/tmp/p.txt', 'darwin', (p) => { ran.push(p); return 'x' })).toBe('/tmp/p.txt')
+    expect(promptPath('p.txt', 'darwin', none)).toBe('p.txt')
+    expect(ran).toEqual([])
+  })
+  test('Windows: a Windows or relative path as given, without asking cygpath', () => {
+    for (const p of ['C:\\Users\\me\\p.txt', 'C:/Users/me/p.txt', 'notes\\p.txt', 'p.txt', '//server/share/p.txt']) {
+      expect(promptPath(p, 'win32', none)).toBe(p)
+    }
+  })
+  test('Windows, Git Bash: a path as bash writes it is translated by cygpath', () => {
+    expect(promptPath('/tmp/p.txt', 'win32', (p) => (p === '/tmp/p.txt' ? 'C:\\Users\\me\\AppData\\Local\\Temp\\p.txt\n' : '')))
+      .toBe('C:\\Users\\me\\AppData\\Local\\Temp\\p.txt')
+  })
+  test('Windows without cygpath: a drive path is still told; anything else is left for the error to name', () => {
+    expect(promptPath('/c/Users/me/my prompt.txt', 'win32', none)).toBe('C:\\Users\\me\\my prompt.txt')
+    expect(promptPath('/d', 'win32', none)).toBe('D:\\')
+    expect(promptPath('/tmp/p.txt', 'win32', none)).toBe('/tmp/p.txt')
+    expect(promptPath('/c/p.txt', 'win32', () => '')).toBe('C:\\p.txt')
   })
 })
 

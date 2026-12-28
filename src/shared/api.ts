@@ -1,8 +1,10 @@
 import type {
-  AccountView, AppSettings, AppSnapshot, ArchiveCheck, ArchiveResult, ChangedFile, AccountUsage, SystemStats, ConversationList, ConversationMatch, EnvVar, FileContent, FileEntry, GhAccount, GitIdentity, HistoryHit, NewSessionDefaults, NewSessionInput, Project, RepoIdentity,
+  AccountView, AgentKind, AppSettings, AppSnapshot, ArchiveCheck, ArchiveResult, ChangedFile, AccountUsage, SystemStats, ConversationList, ConversationMatch, EnvVar, FileContent, FileEntry, GhAccount, GitIdentity, HistoryHit, NewSessionDefaults, NewSessionInput, Project, RepoIdentity,
   StartProgress, StartResult, StrayWorktree, SubProject, TermKind, UpdateState
 } from './types'
 import type { AutoOff, RemoteView } from './remote/view'
+
+import type { BrowserAction, BrowserActionResult, BrowserState } from './browser'
 
 export interface ProjectInput { name: string; identity: GitIdentity; extraEnv: EnvVar[] }
 
@@ -40,6 +42,11 @@ export interface PitwallApi {
   setSessionPinned(sessionId: string, pinned: boolean): Promise<void>
   /** The user opened the session (sidebar, pane click); clears "marked as unread". */
   sessionOpened(sessionId: string): void
+  /**
+   * The usage panel's Codex tab is shown (`opened`: just now): Codex's numbers keep being asked for, every 5 minutes,
+   * for a while; just opened, at once unless they are fresh.
+   */
+  codexUsageShown(opened: boolean): void
   setViewing(sessionIds: string[]): void
   termOpen(sessionId: string, kind: TermKind, cols: number, rows: number): Promise<void>
   termWrite(sessionId: string, kind: TermKind, data: string): void
@@ -100,11 +107,14 @@ export interface PitwallApi {
   onFocusSession(cb: (sessionId: string) => void): () => void
   /** Claude subscription usage, one entry per account that has reported any. */
   getUsage(): Promise<AccountUsage[]>
-  /** Every Claude account: the default one, those added here, and folders projects set for themselves. */
+  /**
+   * Every account of both agents, each saying whose it is: Claude's (the default one, those added here, and folders
+   * projects set for themselves), then Codex's (the default one and those added here, with their usage).
+   */
   getAccounts(): Promise<AccountView[]>
   onAccounts(cb: (a: AccountView[]) => void): () => void
-  /** Starts adding an account: `termId` is the terminal (kind 'claude') the sign-in runs in. */
-  beginAddAccount(): Promise<{ addId: string; termId: string }>
+  /** Starts adding an account of the agent (default Claude): `termId` is the terminal (kind 'claude') the sign-in runs in. */
+  beginAddAccount(agent?: AgentKind): Promise<{ addId: string; termId: string }>
   /** Lists the account if someone signed in. Never makes it the active one. */
   finishAddAccount(addId: string): Promise<{ ok: true; id: string } | { ok: false; message: string }>
   cancelAddAccount(addId: string): Promise<void>
@@ -116,14 +126,21 @@ export interface PitwallApi {
    * Makes `id` the account new sessions start on. With `moveRunning`, every running session on another account is
    * asked to move too (idle ones at once, busy ones when they finish); the counts say how many of each.
    */
-  setActiveAccount(id: string, moveRunning: boolean): Promise<{ now: number; later: number }>
-  /** How many running sessions a Switch to `id` would move now, and how many when they finish. */
-  countMovable(id: string): Promise<{ now: number; later: number }>
+  setActiveAccount(id: string, moveRunning: boolean, agent?: AgentKind): Promise<{ now: number; later: number }>
+  /** How many running sessions of the agent a Switch to `id` would move now, and how many when they finish. */
+  countMovable(id: string, agent?: AgentKind): Promise<{ now: number; later: number }>
   /** Moves one session to another account: now if it is idle, else when it next is. */
   moveSession(sessionId: string, accountId: string): Promise<void>
   cancelMove(sessionId: string): Promise<void>
   /** Returns a session that hasn't started on its new account to the one it came from. */
   moveBack(sessionId: string): Promise<void>
+  /**
+   * "Continue in Codex" / "Continue in Claude": the session switches agent in its worktree, with a handoff of the
+   * conversation so far. Now if it is idle (or stopped at a limit), else once it is; its own agent cancels.
+   */
+  switchAgent(sessionId: string, agent: AgentKind): Promise<void>
+  /** Drops a switch of agent that waits for the session to be idle. */
+  cancelSwitch(sessionId: string): Promise<void>
   /** Claude was restarted in a session (its account changed): its terminal attaches again. */
   onTermRestart(cb: (sessionId: string) => void): () => void
   /** Ends a sign-in terminal opened to sign in again (terminal id `login-<id>`). */
@@ -157,6 +174,11 @@ export interface PitwallApi {
   /** The answer to "Trust this device?", for the request with that id. */
   remoteAnswerTrust(requestId: string, approve: boolean): Promise<void>
   remoteRemoveDevice(id: string): Promise<void>
+  /** The built-in browser of a session: show or hide it, load an address, close it, … */
+  browser(sessionId: string, action: BrowserAction): Promise<BrowserActionResult>
+  /** Every session's browser as it is now (sessions without one are left out). */
+  getBrowserStates(): Promise<Record<string, BrowserState>>
+  onBrowserState(cb: (sessionId: string, state: BrowserState) => void): () => void
   /** Absolute path of a dropped file ('' if it has none). Synchronous, preload-only. */
   pathForFile(file: File): string
   /** The OS (process.platform): shortcut labels, paths and the title bar differ on Windows. */
@@ -186,6 +208,7 @@ export const IPC = {
   markSessionUnread: 'pitwall:markSessionUnread',
   setSessionPinned: 'pitwall:setSessionPinned',
   sessionOpened: 'pitwall:sessionOpened',
+  codexUsageShown: 'pitwall:codexUsageShown',
   setViewing: 'pitwall:setViewing',
   termOpen: 'pitwall:termOpen',
   termWrite: 'pitwall:termWrite',
@@ -227,6 +250,8 @@ export const IPC = {
   moveSession: 'pitwall:moveSession',
   cancelMove: 'pitwall:cancelMove',
   moveBack: 'pitwall:moveBack',
+  switchAgent: 'pitwall:switchAgent',
+  cancelSwitch: 'pitwall:cancelSwitch',
   getSystemStats: 'pitwall:getSystemStats',
   appInfo: 'pitwall:appInfo',
   getUpdateState: 'pitwall:getUpdateState',
@@ -239,6 +264,8 @@ export const IPC = {
   remoteSetDeleteOnOff: 'pitwall:remoteSetDeleteOnOff',
   remoteAnswerTrust: 'pitwall:remoteAnswerTrust',
   remoteRemoveDevice: 'pitwall:remoteRemoveDevice',
+  browser: 'pitwall:browser',
+  getBrowserStates: 'pitwall:getBrowserStates',
   // main -> renderer
   snapshot: 'pitwall:snapshot',
   startProgress: 'pitwall:startProgress',
@@ -251,5 +278,6 @@ export const IPC = {
   termRestart: 'pitwall:termRestart',
   systemStats: 'pitwall:systemStats',
   updateState: 'pitwall:updateState',
-  remote: 'pitwall:remote'
+  remote: 'pitwall:remote',
+  browserState: 'pitwall:browserState'
 } as const

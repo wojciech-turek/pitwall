@@ -44,6 +44,7 @@ export async function makeTestEnv(): Promise<{
       PITWALL_TMUX_SOCKET: socket,
       // Windows has no sh: the Node stubs, through their .cmd shims.
       PITWALL_CLAUDE_BIN: join(fixtures, process.platform === 'win32' ? 'claude.cmd' : 'claude'),
+      PITWALL_CODEX_BIN: join(fixtures, process.platform === 'win32' ? 'codex.cmd' : 'codex'),
       PITWALL_GH_BIN: join(fixtures, process.platform === 'win32' ? 'gh.cmd' : 'gh')
     },
     tmp
@@ -52,6 +53,7 @@ export async function makeTestEnv(): Promise<{
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v
   delete env.TMUX
   delete env.TMUX_PANE
+  delete env.CODEX_HOME // the test's home holds Codex's default folder
   const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH' // `Path` on Windows
   env[pathKey] = `${fixtures}${delimiter}${env[pathKey] ?? '/usr/bin:/bin'}`
   env.HOME = tmp

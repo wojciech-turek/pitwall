@@ -2,6 +2,70 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.8.3] - 2026-12-23
+
+### Fixed
+
+- **The agent's screenshots of a scrolled page were black.** `browser_take_screenshot` pictured the top of the page wherever it was scrolled, with everything off screen black; screenshots of one element had the same fault. They now show what is on screen, and an element taller than the window comes out whole.
+- A screenshot taken just after another browser action, with the page off screen, could now and then come out as one flat colour on macOS.
+
+## [0.8.2] - 2026-12-21
+
+### Fixed
+
+- **Google sign-in in the built-in browser.** Google still refused it with "This browser or app may not be secure". The browser no longer calls itself Chrome at all: it says what it is (Chromium inside Pitwall), which Google's sign-in and Cloudflare's check both accept. A site that only lets in browsers it knows by name may now say the browser isn't supported.
+
+## [0.8.1] - 2026-12-21
+
+### Fixed
+
+- **The built-in browser was turned away by sites that check for bots.** Cloudflare's "Verifying you are human" never finished (vinted.pl, for one), and Google refused sign-in with "This browser or app may not be secure". The browser called itself Chrome in its user agent but not in its brand list; it now says the same in both, in pages and in frames from other sites.
+- The agent's `browser_evaluate` now waits for an async function's result instead of returning `{}`.
+
+## [0.8.0] - 2026-12-21
+
+### Added
+
+- **A built-in browser in every session, on macOS and Windows.** Sessions have a **Browser** tab beside Claude and Shell. It is Pitwall's own Chromium: there is nothing to install, no Chrome and no extension.
+  - **The agent can use it.** Claude Code and Codex get browser tools without any setup: open a page, read it, click, type, press keys, choose options, upload files, scroll, take screenshots, run JavaScript, and read the console and network requests with their headers and bodies. The tools don't ask for permission; they only reach the session's own browser.
+  - **You can watch and use it.** The tab has an address bar, back, forward and reload. A dot on the tab shows when the agent is using the browser. The agent's work never switches you to the tab, and it carries on while you look at another tab or session.
+  - **Each session has its own cookies and logins**, so sessions testing the same app on localhost don't sign each other out. They are kept through archive and resume, and deleted 30 days after the session is archived.
+  - **It uses memory only when used.** Nothing runs until the tab or a tool is used. A browser that is neither on screen nor used for 15 minutes is closed and reopens on its page when needed. The agent can close it or wipe its data, and so can you from the tab's ⋯ menu (**Close browser**, which says how much memory it frees, and **Clear browsing data…**).
+  - **New windows become tabs** inside the Browser tab (up to 8), so sign-in pop-ups work. **Open DevTools** is in the ⋯ menu.
+  - **Page dialogs never block.** `alert`, `confirm` and `prompt` are answered at once (OK by default) and shown in a bar above the page; the agent is told, and can choose the answer to the next one.
+  - The Server tab's **Open localhost** button now opens the dev server in the Browser tab.
+  - **Let agents use the built-in browser** in Settings turns the tools off and leaves the tab.
+  - Sessions that were already running get the tools the next time their agent starts (exit it and press Enter).
+  - Limits: on macOS a page that is off screen animates slowly (its timers and network run at full speed); pages inside frames from another site aren't in the page's text tree; DevTools opens in its own window; an agent started while Pitwall is closed has no browser tools until it is restarted.
+- **The `pitwall` command on Windows.** Agents in a Windows session can now start helper sessions too: `pitwall new`, `list`, `status`, `wait` and `send` work in Claude and Codex sessions and in the Shell tab, as on macOS.
+  - It works from Git Bash (where Claude Code runs its commands), PowerShell and cmd.
+  - In PowerShell and cmd the command is a batch file, so a first prompt with line breaks, quotes or characters like `&`, `|` and `%` should go in a file: `pitwall new "<title>" --prompt-file <path>`. Agents are told this. Git Bash has no such limit.
+  - Sessions that were already running pick it up the next time their agent starts (exit it and press Enter, or restart Pitwall after the update).
+  - **Let agents start sessions with the pitwall command** in Settings turns it off, as on macOS.
+
+### Fixed
+
+- `pitwall wait` could give the session's previous reply instead of the one that had just finished, when it answered in the instant the turn ended.
+
+## [0.7.0] - 2026-12-19
+
+### Added
+
+- **Codex as a second agent, on macOS and Windows.** New session lets you choose **Claude Code** or **Codex** (OpenAI's Codex CLI), when `codex` is installed. Claude is chosen each time the dialog opens.
+  - A Codex session gets everything a Claude session does: its own worktree and identity; live status (Working, Needs you, Unread); notifications; the last reply on hover; subagent rows; resuming after Pitwall restarts or from the archive; Bypass permissions; and `pitwall new`.
+  - Its terminal tab and header say **Codex**.
+  - Helpers started with `pitwall new` run the same agent as the session that started them, unless `--agent claude` or `--agent codex` says otherwise.
+  - On Windows, Codex runs Pitwall's PowerShell hook through cmd.exe. It's checked before each start, as Claude's is; if an execution policy blocks it, Codex starts without it and a banner says so.
+- **Continue in Codex, and back to Claude.** A Claude session stopped at its usage limit offers **Continue in Codex** beside **Continue at …**. Any session can switch at any time from its ⋯ menu or the command palette (**Continue in Codex**, **Continue in Claude**).
+  - The other agent takes over in the same worktree and branch, on its active account.
+  - It first reads a handoff that Pitwall makes from the other agent's record: the requests, the replies, the commands run and the files changed, the last request, and the to-do list.
+  - Switching back resumes that agent's own conversation, and its handoff covers only what the other agent did in between.
+  - A session that's working switches when its turn ends, and a banner offers Cancel until then.
+- **A usage tab per agent.** The usage panel has **Claude** and **Codex** tabs. Codex's shows each account's 5-hour and weekly usage and its plan, as Codex reports them. Pitwall asks Codex for them when it starts and when you open the tab. After that it asks every 5 minutes while Codex sessions are open or the tab is in view, and shortly after a Codex session replies.
+- **Several Codex accounts.** In the Codex tab:
+  - **Add account…** signs in to another ChatGPT subscription in its own folder (`CODEX_HOME`), which shares your Codex settings and conversations with the default one.
+  - **Switch** makes it the account new Codex sessions start on, and offers to move the running ones. A session's ⋯ moves just that one, and it continues the same conversation there.
+
 ## [0.6.1] - 2026-12-08
 
 ### Fixed

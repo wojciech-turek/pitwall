@@ -39,7 +39,33 @@ describe('installResources', () => {
     expect(await readFile(join(paths.binDir, 'pitwall-hook.ps1'), 'utf8'))
       .toBe(await readFile(join(resourcesDir(), 'bin', 'pitwall-hook.ps1'), 'utf8'))
     expect(await exists(paths.tmuxConf)).toBe(false)
-    expect(await exists(join(paths.cliBinDir, 'pitwall'))).toBe(false)
+  })
+
+  test('Windows gets the pitwall command twice in cli-bin: pitwall.cmd for PowerShell and cmd, the sh script for Git Bash', async () => {
+    await installResources(paths, resourcesDir(), 'win32')
+    for (const name of ['pitwall', 'pitwall.cmd']) {
+      expect(await readFile(join(paths.cliBinDir, name), 'utf8')).toBe(await readFile(join(resourcesDir(), 'cli', name), 'utf8'))
+    }
+    expect(await exists(join(paths.binDir, 'pitwall.cmd'))).toBe(false)
+  })
+
+  test('macOS gets the sh script alone', async () => {
+    await installResources(paths, resourcesDir(), 'darwin')
+    expect(await exists(join(paths.cliBinDir, 'pitwall.cmd'))).toBe(false)
+  })
+
+  test('the wrappers: the batch file in CRLF and ASCII, the sh script in LF; both refuse outside a session with exit 2', async () => {
+    const cmd = await readFile(join(resourcesDir(), 'cli', 'pitwall.cmd'), 'utf8')
+    expect(cmd.replace(/\r\n/g, '')).not.toMatch(/[\r\n]/)
+    expect(cmd).toMatch(/^[\x09\x0a\x0d\x20-\x7e]*$/)
+    expect(cmd).toContain('"%PITWALL_NODE%" "%PITWALL_CLI_JS%" %*')
+    expect(cmd).toContain('set ELECTRON_RUN_AS_NODE=1')
+    expect(cmd).toContain('exit /b 2')
+    const sh = await readFile(join(resourcesDir(), 'cli', 'pitwall'), 'utf8')
+    expect(sh).not.toContain('\r')
+    expect(sh).toContain('exit 2')
+    // Git Bash must not rewrite a prompt that begins with a slash into a path.
+    expect(sh).toContain("export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'")
   })
 
   test("this platform's default: a tmux config except on Windows", async () => {

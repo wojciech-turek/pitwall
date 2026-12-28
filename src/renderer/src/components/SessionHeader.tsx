@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { SessionView, SubProject } from '@shared/types'
+import { AGENT_NAME, type AgentKind, type SessionView, type SubProject } from '@shared/types'
 import { STATUS_LABEL } from '@shared/runtime'
 import { resetTimeFor } from '@shared/reset-time'
 import { useUi } from '../state/ui'
@@ -7,7 +7,9 @@ import { useToast } from '../state/toast'
 import { cleanIpcError } from '../state/errors'
 import { requestFocus } from '../terminal/termCache'
 import { useUsage } from '../state/usage'
-import { bestOther, moveNotice, moveTargets, switchAccount, useAccounts } from '../state/accounts'
+import {
+  bestOther, codexInstalled, continueInLabel, moveNotice, moveTargets, switchAccount, switchPendingText, switchTarget, useAccounts
+} from '../state/accounts'
 import Menu from './Menu'
 import PrBadge from './PrBadge'
 import StatusIcon from './StatusIcon'
@@ -51,13 +53,23 @@ function PrFeedbackBanner({ testId, text, sessionId, what }: {
 
 const shortTime = (at: number): string => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
-/** A session Claude stopped at a usage limit: offers to type "continue" when the limit resets. */
+/** "Continue in Codex" / "Continue in Claude": the session switches agent (now, or once its turn ends). */
+export function continueIn(sessionId: string, to: AgentKind): Promise<void> {
+  return window.pitwall.switchAgent(sessionId, to).catch((e) => useToast.getState().show(cleanIpcError(e)))
+}
+
+/**
+ * A session Claude stopped at a usage limit: offers to type "continue" when the limit resets, to move it to another
+ * account, or to carry on in Codex.
+ */
 function LimitBanner({ session }: { session: SessionView }): React.JSX.Element {
   const usage = useUsage()
   const accounts = useAccounts()
   const openDialog = useUi((u) => u.openDialog)
   // Another account to carry on with: the one with the most room. Not for a session whose project sets its own.
   const elsewhere = session.accountPinned || session.moveTo !== undefined ? undefined : bestOther(accounts, session.accountId, Date.now())
+  // The other agent, to carry on with now (Codex when it's installed).
+  const other = switchTarget(session, codexInstalled(accounts))
   const [busy, setBusy] = useState(false)
   const run = (fn: () => Promise<unknown>): void => {
     setBusy(true)
@@ -84,8 +96,31 @@ function LimitBanner({ session }: { session: SessionView }): React.JSX.Element {
               Switch to {elsewhere.label}
             </button>
           )}
+          {other && (
+            <button className="btn" data-testid="limit-continue-in" disabled={busy}
+              title={`${AGENT_NAME[other]} takes over in this worktree, with a handoff of the conversation so far`}
+              onClick={() => run(() => window.pitwall.switchAgent(session.id, other))}>
+              {continueInLabel(other)}
+            </button>
+          )}
         </>
       )}
+    </div>
+  )
+}
+
+/** A switch of agent waiting for the session's turn to end. */
+function SwitchBanner({ session }: { session: SessionView }): React.JSX.Element | null {
+  const [busy, setBusy] = useState(false)
+  if (session.switchTo === undefined) return null
+  return (
+    <div className="banner warn" role="status" data-testid="switch-pending">
+      <span>{switchPendingText(session)}</span>
+      <button className="btn" data-testid="switch-cancel" disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          void window.pitwall.cancelSwitch(session.id).catch((e) => useToast.getState().show(cleanIpcError(e))).finally(() => setBusy(false))
+        }}>Cancel</button>
     </div>
   )
 }
@@ -128,14 +163,19 @@ export default function SessionHeader({ session, subProject, multi = false, onCl
             ? <>{branch}{session.baseBranch && <> <span className="header-sep">›</span> <span className="header-base">{session.baseBranch}</span></>}</>
             : <span className="header-base">no git</span>}
         </span>
+        {session.agent === 'codex' && (
+          <span className="header-agent" data-testid="agent-tag" title="This session runs Codex (OpenAI's Codex CLI)">Codex</span>
+        )}
         {session.bypassPermissions && (
           <span className="header-bypass" data-testid="bypass-tag"
-            title="Started with --permission-mode bypassPermissions: Claude doesn't ask before running commands or editing files">Bypass</span>
+            title={session.agent === 'codex'
+              ? "Started with --dangerously-bypass-approvals-and-sandbox: Codex doesn't ask before running commands or editing files, and runs them outside its sandbox"
+              : "Started with --permission-mode bypassPermissions: Claude doesn't ask before running commands or editing files"}>Bypass</span>
         )}
         {session.pr && <PrBadge pr={session.pr} />}
         <button className="btn small header-open" data-testid="open-in-cursor" onClick={() => void openInCursor(session.id)}>Open in Cursor</button>
         {targets.length > 0 && (
-          <Menu testId="move-menu" label="Move to another Claude account" items={targets.map((a) => ({
+          <Menu testId="move-menu" label={`Move to another ${session.agent === 'codex' ? 'Codex' : 'Claude'} account`} items={targets.map((a) => ({
             label: `Move to ${a.label}`, testId: `move-to-${a.id}`,
             onClick: () => { void window.pitwall.moveSession(session.id, a.id!).catch((e) => useToast.getState().show(cleanIpcError(e))) }
           }))} />
@@ -164,6 +204,7 @@ export default function SessionHeader({ session, subProject, multi = false, onCl
           text={`${session.pr.openThreads} unresolved review comment${session.pr.openThreads === 1 ? '' : 's'} on PR #${session.pr.number}`} />
       )}
       {session.limitHit && <LimitBanner session={session} />}
+      <SwitchBanner session={session} />
       <MoveBanner session={session} />
       {session.startWarning && <div className="banner warn" role="status" data-testid="start-warning">{session.startWarning}</div>}
       {session.launchWarnings?.map((w) => <div key={w} className="banner warn" role="status" data-testid="launch-warning">{w}</div>)}

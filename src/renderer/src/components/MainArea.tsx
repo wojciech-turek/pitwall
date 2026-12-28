@@ -6,6 +6,7 @@ import TabStrip from './TabStrip'
 import DiffView from './DiffView'
 import FileEditor from './FileEditor'
 import ServerBar from './ServerBar'
+import BrowserTab from './BrowserTab'
 import TerminalView from './TerminalView'
 import { pruneTerminals } from '../terminal/termCache'
 
@@ -28,10 +29,13 @@ export default function MainArea({ snap, sessionId, paneId, multi }: {
       <div className="tab-body">
         {activeTab.id === 'server' ? (
           <div className="server-pane">
-            <ServerBar ports={session.server?.ports ?? []} />
+            <ServerBar ports={session.server?.ports ?? []} sessionId={sessionId} />
             <TerminalView key={`${sessionId}:server`} sessionId={sessionId} kind="server"
               fontFamily={snap.settings.monoFont} fontSize={snap.settings.monoFontSize} />
           </div>
+        ) : activeTab.id === 'browser' ? (
+          <BrowserTab key={`${sessionId}:browser`} sessionId={sessionId}
+            devPort={session.server?.running ? session.server.ports[0] : undefined} />
         ) : (activeTab.id === 'claude' || activeTab.id === 'shell') && (
           <TerminalView key={`${sessionId}:${activeTab.id}`} sessionId={sessionId} kind={activeTab.id}
             fontFamily={snap.settings.monoFont} fontSize={snap.settings.monoFontSize} />

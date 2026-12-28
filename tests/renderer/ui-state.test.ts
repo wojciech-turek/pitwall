@@ -23,7 +23,7 @@ describe('ui state', () => {
     ui.select('s1')
     ui.closeTab('s1', 'claude')
     ui.closeTab('s1', 'shell')
-    expect(useUi.getState().tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell'])
+    expect(useUi.getState().tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser'])
   })
 
   test('closing the active tab activates its left neighbour', () => {
@@ -53,8 +53,8 @@ describe('ui state', () => {
     ui.openTab('s1', file('a.ts'))
     ui.openTab('s2', file('b.ts'))
     const s = useUi.getState()
-    expect(s.tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'file:a.ts'])
-    expect(s.tabs['s2'].map((t) => t.id)).toEqual(['claude', 'shell', 'file:b.ts'])
+    expect(s.tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser', 'file:a.ts'])
+    expect(s.tabs['s2'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser', 'file:b.ts'])
     expect(s.activeTab['s1']).toBe('file:a.ts')
   })
 })
@@ -66,7 +66,7 @@ describe('panes', () => {
     expect(panes(s.layout)).toHaveLength(1)
     expect(s.selectedSessionId).toBe('s1')
     expect(s.visibleSessionIds).toEqual(['s1'])
-    expect(s.tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell'])
+    expect(s.tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser'])
     expect(s.activeTab['s1']).toBe('claude')
   })
 
@@ -74,7 +74,7 @@ describe('panes', () => {
     const ui = useUi.getState()
     ui.openTab('s1', file('a.ts'))
     ui.select('s1')
-    expect(useUi.getState().tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'file:a.ts'])
+    expect(useUi.getState().tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser', 'file:a.ts'])
     expect(useUi.getState().activeTab['s1']).toBe('file:a.ts')
   })
 
@@ -95,7 +95,7 @@ describe('panes', () => {
     const s = useUi.getState()
     expect(s.visibleSessionIds).toEqual(['s1', 's2'])
     expect(s.selectedSessionId).toBe('s2')
-    expect(s.tabs['s2'].map((t) => t.id)).toEqual(['claude', 'shell'])
+    expect(s.tabs['s2'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser'])
     expect(s.activeTab['s2']).toBe('claude')
     const ids = paneIds()
     expect(ids).toHaveLength(2)
@@ -236,7 +236,7 @@ describe('layout persistence', () => {
     expect(s.layout).toEqual(layout)
     expect(s.visibleSessionIds).toEqual(['s1', 's2'])
     expect(s.selectedSessionId).toBe('s2')
-    expect(s.tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell'])
+    expect(s.tabs['s1'].map((t) => t.id)).toEqual(['claude', 'shell', 'browser'])
     expect(s.activeTab['s2']).toBe('claude')
 
     s.focusPane(panes(layout)[0].id)

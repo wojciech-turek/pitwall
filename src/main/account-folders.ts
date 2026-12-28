@@ -68,6 +68,42 @@ export async function linkShared(
   }
 }
 
+/**
+ * What an added Codex account (a CODEX_HOME of its own) shares with the default one: conversations (so a session
+ * resumes on another account), settings, instructions, hooks and extensions. Never the login (auth.json) or Codex's
+ * databases. Codex writes config.toml through a link to the file it points at, so a setting changed on any account
+ * is changed on all.
+ */
+export const CODEX_LINKED_DIRS = ['sessions', 'archived_sessions', 'skills', 'plugins', 'rules', 'prompts']
+export const CODEX_LINKED_FILES = ['config.toml', 'AGENTS.md', 'hooks.json', 'history.jsonl']
+
+/**
+ * Links each shared item that exists in the default CODEX_HOME into the account's. Safe to run again: anything already
+ * there is left alone, and an item that has appeared in the default folder since is added. Nothing in the default
+ * folder is created or changed. On Windows (as for Claude's accounts) folders are junctions and files are copies:
+ * linking a file there needs rights a user may not have. `refreshCopies` copies the files again over those copies.
+ */
+export async function linkSharedCodex(
+  dir: string, defaultDir: string, platform: NodeJS.Platform = process.platform, link: Symlink = symlink,
+  o: { refreshCopies?: boolean } = {}
+): Promise<void> {
+  if (resolve(dir) === resolve(defaultDir)) return
+  const windows = platform === 'win32'
+  for (const name of CODEX_LINKED_DIRS) {
+    const target = join(defaultDir, name)
+    if (!(await stat(target).then((s) => s.isDirectory(), () => false)) || (await exists(join(dir, name)))) continue
+    await link(target, join(dir, name), windows ? 'junction' : 'dir')
+  }
+  for (const name of CODEX_LINKED_FILES) {
+    const target = join(defaultDir, name)
+    if (!(await stat(target).then((s) => s.isFile(), () => false))) continue
+    const mine = await lstat(join(dir, name)).catch(() => null)
+    if (mine && !(windows && o.refreshCopies && mine.isFile())) continue
+    if (windows) await copyFile(target, join(dir, name))
+    else await link(target, join(dir, name), 'file')
+  }
+}
+
 async function readJson(file: string): Promise<Json | null | 'corrupt'> {
   const text = await readFile(file, 'utf8').catch(() => null)
   if (text === null) return null

@@ -73,6 +73,17 @@ describe('fuzzyMatch', () => {
   })
 })
 
+describe('Continue in Codex / Claude', () => {
+  test('offered for the active session: Codex only when installed; Claude for a Codex session', () => {
+    const snap = snapOf({ sessions: [session('a', 'Wombat'), session('b', 'Numbat', { agent: 'codex' })] })
+    const of = (id: string, codex: boolean) => paletteActions({ ...ctxOf({ snap, activeSessionId: id, paneCount: 1 }), codex })
+      .filter((a) => a.id === 'continue-in').map((a) => [a.label, a.agent, a.sessionId])
+    expect(of('a', true)).toEqual([['Continue in Codex', 'codex', 'a']])
+    expect(of('a', false)).toEqual([])
+    expect(of('b', false)).toEqual([['Continue in Claude', 'claude', 'b']])
+  })
+})
+
 describe('paletteResults', () => {
   test('groups come in order: Sessions, Actions, Files, Past sessions', () => {
     const snap = snapOf({ sessions: [session('a', 'Wombat totals')] })

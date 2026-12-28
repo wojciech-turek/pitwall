@@ -44,8 +44,8 @@ function DialogHost(): React.JSX.Element | null {
     case 'settings': return <SettingsDialog />
     case 'update': return <UpdateDialog />
     case 'remote': return <RemoteDialog />
-    case 'account-login': return <AddAccountDialog key={dialog.termId} termId={dialog.termId} addId={dialog.addId} accountId={dialog.accountId} label={dialog.label} />
-    case 'switch-account': return <SwitchAccountDialog key={dialog.accountId} accountId={dialog.accountId} label={dialog.label} now={dialog.now} later={dialog.later} />
+    case 'account-login': return <AddAccountDialog key={dialog.termId} termId={dialog.termId} addId={dialog.addId} accountId={dialog.accountId} label={dialog.label} agent={dialog.agent} />
+    case 'switch-account': return <SwitchAccountDialog key={dialog.accountId} accountId={dialog.accountId} label={dialog.label} now={dialog.now} later={dialog.later} agent={dialog.agent} />
   }
 }
 

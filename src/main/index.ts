@@ -17,6 +17,8 @@ import { ServerWatcher } from './server-watch'
 import { registerIpc } from './ipc'
 import { electronNotifier } from './notifier'
 import { cliSocketPath, loadCliKey } from './cli/auth'
+import { BrowserManager } from './browser/manager'
+import { BrowserHttp } from './browser/http'
 import { CliServer } from './cli/server'
 import { eventsFile, resolvePaths, sessionDir } from './paths'
 import { appUserModelId } from './platform'
@@ -35,7 +37,11 @@ import { accountKey, accountLabel, defaultAccountDir, sessionConfigDir } from '.
 import { RemoteService, type Secrets } from './remote/service'
 import { findTranscript } from './remote/transcript'
 import { AccountsService, isLoginTerm } from './accounts-service'
+import { AllAccounts } from './all-accounts'
+import { CodexAccounts } from './codex-accounts'
 import { AccountMover } from './sessions/mover'
+import { codexAvailable } from './sessions/starter'
+import { AgentSwitcher } from './sessions/switcher'
 import { UsageTracker } from './usage'
 import { ContinueScheduler } from './sessions/continue-at'
 import { SystemMonitor } from './system-monitor'
@@ -81,6 +87,8 @@ let disposeSystemStats: (() => void) | null = null
 let disposeUpdates: (() => void) | null = null
 let disposeCli: (() => void) | null = null
 let disposeRemote: (() => void) | null = null
+let browser: BrowserManager | null = null
+let disposeBrowser: (() => void) | null = null
 let refreshBadge: (() => void) | null = null
 
 const send = (channel: string, ...args: unknown[]): void => {
@@ -150,6 +158,7 @@ function createWindow(): void {
     if (win === w) win = null
     // The renderer is gone; its terminals are detached (tmux sessions keep running) and nothing is being viewed.
     bridge?.closeAll()
+    browser?.hideAll() // its pages live on (the agent may be using them), drawn nowhere
     visibleIds = []
     manager?.setViewing([], false)
   })
@@ -237,20 +246,59 @@ async function bootstrap(): Promise<void> {
   const launcher = launcherChoice(process.env)
   // Searches every session's conversation (⌘K) and a folder's (Continue a conversation).
   const history = new SessionHistory(() => historySources(mgr.snapshot(), home, env))
-  // The `pitwall` command (not on Windows: no unix sockets): its key signs each session's token, so load it first.
+  // The `pitwall` command: its key signs each session's token, so load it first.
   let cliKey: Buffer | undefined
-  if (!WINDOWS) {
-    try {
-      cliKey = await loadCliKey(paths.cliKey)
-    } catch (e) {
-      console.error('pitwall command key unavailable:', e)
-    }
+  try {
+    cliKey = await loadCliKey(paths.cliKey)
+  } catch (e) {
+    console.error('pitwall command key unavailable:', e)
   }
   const cliJs = join(import.meta.dirname, '../cli/index.js')
-  const mgr = new SessionManager({ store, paths, git, backend, exec, env, home, mutex, notifier, launcher, history, ports: new PortAllocator(), cliKey, cliJs })
+  // Every session's built-in browser: nothing exists until a Browser tab is used or an agent calls a browser tool.
+  const idleMs = Number(process.env.PITWALL_BROWSER_IDLE_MS)
+  const browsers = new BrowserManager({
+    window: () => win,
+    session: (id) => {
+      const s = store.state.sessions.find((x) => x.id === id && x.archivedAt === undefined)
+      return s ? { cwd: s.cwd, worktreePath: s.worktreePath } : undefined
+    },
+    devUrl: (id) => {
+      const server = mgr.snapshot().sessions.find((x) => x.id === id)?.server
+      return server?.running && server.ports[0] !== undefined ? `http://localhost:${server.ports[0]}` : undefined
+    },
+    // A profile goes when its session is unknown, or was archived over 30 days ago (a resumed session keeps its logins).
+    profileExpired: (id) => {
+      const s = store.state.sessions.find((x) => x.id === id)
+      return !s || (s.archivedAt !== undefined && Date.now() - s.archivedAt > 30 * 24 * 3600_000)
+    },
+    dataDir: paths.dataDir,
+    send: (id, state) => send(IPC.browserState, id, state),
+    toolsEnabled: () => store.state.settings.browserTools !== false,
+    ...(Number.isInteger(idleMs) && idleMs >= 100 ? { idleMs } : {})
+  })
+  browser = browsers
+  // The agents' way in: an MCP server inside Pitwall (no helper process per session). Up before sessions' files are
+  // written, which name its address.
+  let browserHttp: BrowserHttp | null = null
+  if (cliKey) {
+    browserHttp = new BrowserHttp({ key: cliKey, portFile: join(paths.dataDir, 'browser-port'), call: (id, tool, args) => browsers.call(id, tool, args) })
+    try {
+      await browserHttp.start()
+    } catch (e) {
+      console.error('browser tools endpoint did not start:', e)
+      browserHttp = null
+    }
+  }
+  const mgr: SessionManager = new SessionManager({
+    store, paths, git, backend, exec, env, home, mutex, notifier, launcher, history, ports: new PortAllocator(), cliKey, cliJs,
+    browserUrl: (id) => browserHttp?.url(id)
+  })
   manager = mgr
   await mgr.init()
-  // The `pitwall` command's socket: sessions ask Pitwall to start and watch helper sessions. Not on Windows (no unix sockets).
+  void browsers.sweep()
+  const offBrowserSessions = mgr.onSnapshot((snap) => browsers.sessionsChanged(new Set(snap.sessions.map((s) => s.id))))
+  disposeBrowser = () => { offBrowserSessions(); void browserHttp?.stop(); browsers.dispose(); browser = null }
+  // The `pitwall` command's socket (a named pipe on Windows): sessions ask Pitwall to start and watch helper sessions.
   if (cliKey) {
     try {
       const cli = new CliServer({ key: cliKey, socketPath: cliSocketPath(paths.dataDir), manager: mgr })
@@ -274,7 +322,7 @@ async function bootstrap(): Promise<void> {
   bridge = new PtyBridge({
     backend,
     // A sign-in terminal (login-<account>) belongs to the accounts service; every other id is a session's.
-    ensureTarget: (id, kind) => (isLoginTerm(id) ? accounts.ensureLogin(id) : mgr.ensureTerminalTarget(id, kind)),
+    ensureTarget: (id, kind) => (isLoginTerm(id) ? allAccounts.ensureLogin(id) : mgr.ensureTerminalTarget(id, kind)),
     onData: (id, kind, data) => send(IPC.termData, id, kind, data),
     onExit: (id, kind, code) => send(IPC.termExit, id, kind, code),
     onUserInput: (id, kind, data) => { if (!isLoginTerm(id)) mgr.userInput(id, kind, data) }
@@ -292,7 +340,8 @@ async function bootstrap(): Promise<void> {
     file: paths.usageFile,
     defaultAccount: defaultAccountDir({ settings: store.state.settings, home, env }),
     labelFor: (k) => accountLabel(k, home),
-    sessions: () => store.state.sessions.filter((s) => s.archivedAt === undefined).flatMap((s) => {
+    // Claude sessions only: their status line reports Claude's usage (Codex's comes from CodexUsage).
+    sessions: () => store.state.sessions.filter((s) => s.archivedAt === undefined && s.agent !== 'codex').flatMap((s) => {
       const sp = store.state.subProjects.find((x) => x.id === s.subProjectId)
       const project = store.state.projects.find((p) => p.id === sp?.projectId)
       return project ? [{ dir: sessionDir(paths, s.id), account: accountKey(project, s, { settings: store.state.settings, home, env }) }] : []
@@ -301,7 +350,17 @@ async function bootstrap(): Promise<void> {
   await usage.load()
   usage.start()
   const accounts = new AccountsService({ store, home, env, paths, backend, exec, usage })
-  disposeUsage = () => usage.stop()
+  // Codex accounts and their usage.
+  const codexAccounts = new CodexAccounts({ store, home, env, paths, backend, exec })
+  await codexAccounts.load()
+  codexAccounts.start()
+  const offCodexReplies = mgr.onSessionEvent((id, e) => codexAccounts.onSessionEvent(id, e))
+  const allAccounts = new AllAccounts({ claude: accounts, codex: codexAccounts, store })
+  disposeUsage = () => {
+    usage.stop()
+    codexAccounts.stop()
+    offCodexReplies()
+  }
   // statfs needs a path that exists: the worktrees folder may not yet.
   let diskPath = paths.worktreesRoot
   while (!existsSync(diskPath) && dirname(diskPath) !== diskPath) diskPath = dirname(diskPath)
@@ -345,11 +404,19 @@ async function bootstrap(): Promise<void> {
     store, home, env, manager: mgr, continueAt,
     sessionDir: (id) => sessionDir(paths, id),
     readEvents: async (id) => (await readFile(eventsFile(paths, id), 'utf8').catch(() => '')).split('\n').flatMap((l) => parseEventLine(l) ?? []),
-    labelFor: async (id) => (await accounts.list()).find((a) => a.id === id)?.label ?? id,
+    labelFor: async (id, agent) => (await allAccounts.list()).find((a) => a.id === id && (a.agent ?? 'claude') === agent)?.label ?? id,
     onRestarted: (id) => send(IPC.termRestart, id)
   })
   mover.start()
-  disposeMover = () => mover.stop()
+  // "Continue in Codex" / "Continue in Claude": a session switches agent in place, with a handoff.
+  const switcher = new AgentSwitcher({
+    store, home, env, manager: mgr, continueAt,
+    sessionDir: (id) => sessionDir(paths, id),
+    codexAvailable: () => codexAvailable({ exec, paths, env }),
+    onRestarted: (id) => send(IPC.termRestart, id)
+  })
+  switcher.start()
+  disposeMover = () => { mover.stop(); switcher.stop() }
   // Pitwall Remote: off until linked and switched on in Settings. Its keys are kept with the system's own protection
   // (Keychain on macOS, DPAPI on Windows); tests keep them plain so they never touch the keychain.
   const plainKeys = process.env.PITWALL_REMOTE_PLAIN_KEYS === '1' || !safeStorage.isEncryptionAvailable()
@@ -383,7 +450,8 @@ async function bootstrap(): Promise<void> {
   })
   disposeRemote = () => { unsubTrust(); remote.dispose() }
   disposeIpc = registerIpc({
-    manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts, mover, systemStats, updates, pr, continueAt, send, dev: DEV, remote,
+    manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts: allAccounts, codexUsage: codexAccounts, mover, switcher, systemStats, updates, pr, continueAt, send, dev: DEV, remote,
+    browser: browsers,
     launcher,
     onViewing: (ids) => {
       visibleIds = ids
@@ -447,6 +515,8 @@ if (!isPrimaryInstance) {
     disposeCli = null
     disposeRemote?.()
     disposeRemote = null
+    disposeBrowser?.()
+    disposeBrowser = null
     manager?.dispose()
   })
 

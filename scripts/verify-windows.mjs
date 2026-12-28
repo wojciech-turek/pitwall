@@ -85,6 +85,9 @@ export function verifyWindows(version, arch, releaseDir = 'release', o = { insta
 
   const bin = join(app, 'resources', 'resources', 'bin')
   for (const f of ['pitwall-hook.ps1', 'pitwall-statusline.ps1']) need(existsSync(join(bin, f)), `${join(bin, f)}`)
+  // The `pitwall` command: the batch file (PowerShell, cmd) and the sh script (Git Bash).
+  const cli = join(app, 'resources', 'resources', 'cli')
+  for (const f of ['pitwall.cmd', 'pitwall']) need(existsSync(join(cli, f)), `${join(cli, f)}`)
   return problems
 }
 
