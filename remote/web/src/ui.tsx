@@ -48,9 +48,9 @@ function ago(at: number | undefined, now: number): string {
   if (!at) return ''
   const min = Math.floor((now - at) / 60_000)
   if (min < 1) return 'now'
-  if (min < 60) return `${min} min ago`
-  if (min < 60 * 24) return `${Math.floor(min / 60)} h ago`
-  return `${Math.floor(min / (60 * 24))} d ago`
+  if (min < 60) return `${min} min`
+  if (min < 60 * 24) return `${Math.floor(min / 60)} h`
+  return `${Math.floor(min / (60 * 24))} d`
 }
 
 const STATUS: Record<RemoteSession['status'], { label: string; tone: string; order: number }> = {
@@ -172,19 +172,35 @@ function computerState(c: ComputerInfo, trusted: boolean): { text: string; tone:
   return c.online ? { text: 'Not trusted yet', tone: 'needs' } : { text: 'Remote is off there', tone: 'read' }
 }
 
+/** The sign beside a session's name: what it is doing, at a glance. */
+function StatusGlyph({ status }: { status: RemoteSession['status'] }): React.JSX.Element {
+  const p = { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
+  if (status === 'needs_you') return <svg {...p}><path d="M12 6v7M12 17.5v.5" /></svg>
+  if (status === 'working' || status === 'starting') return <svg {...p}><path d="M8 12h.01M12 12h.01M16 12h.01" /></svg>
+  if (status === 'unread') return <svg {...p}><path d="M5 7h14v9H10l-4 3v-3H5z" /></svg>
+  if (status === 'exited') return <svg {...p}><path d="M8 8l8 8M16 8l-8 8" /></svg>
+  return <svg {...p}><path d="M6 12.5l4 4 8-9" /></svg>
+}
+
 function SessionRow({ computer, s, selected, now }: { computer: string; s: RemoteSession; selected: boolean; now: number }): React.JSX.Element {
   const st = STATUS[s.status] ?? STATUS.read
   const to = `/c/${computer}/${s.id}`
   const pr = s.pr ? ` · PR #${s.pr.number} ${s.pr.state.toLowerCase()}` : ''
   return (
     <a href={to} className={`session tone-${st.tone}${selected ? ' selected' : ''}`} onClick={(e) => { e.preventDefault(); go(to) }}>
-      <span className="session-top">
-        <span className="session-title">{s.title}</span>
-        {s.agent === 'codex' && <span className="tag">Codex</span>}
-        {st.label && <span className={`status tone-${st.tone}`}>{st.label}</span>}
+      <span className={`glyph tone-${st.tone}`} aria-hidden="true"><StatusGlyph status={s.status} /></span>
+      <span className="session-body">
+        <span className="session-top">
+          <span className="session-title">{s.title}</span>
+          {s.lastActivityAt ? <span className="session-time">{ago(s.lastActivityAt, now)}</span> : null}
+        </span>
+        {s.lastMessage && <span className="session-last">{s.lastMessage}</span>}
+        <span className="session-foot">
+          <span className="session-meta">{s.project}{s.branch ? ` · ${s.branch}` : ''}{pr}</span>
+          {s.agent === 'codex' && <span className="tag">Codex</span>}
+          {st.label && <span className={`status pill tone-${st.tone}`}><span className="dot" />{st.label}</span>}
+        </span>
       </span>
-      {s.lastMessage && <span className="session-last">{s.lastMessage}</span>}
-      <span className="session-meta">{s.project}{s.branch ? ` · ${s.branch}` : ''}{pr}{s.lastActivityAt ? ` · ${ago(s.lastActivityAt, now)}` : ''}</span>
     </a>
   )
 }
@@ -210,7 +226,7 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
         <div className="chips">
           {chips.map(([f, label]) => (
             <button key={f} className={`chip tone-${STATUS[f].tone}${filter === f ? ' on' : ''}`} aria-pressed={filter === f} onClick={() => setFilter(filter === f ? null : f)}>
-              {label} {count(f)}
+              {label} <span className="count">{count(f)}</span>
             </button>
           ))}
         </div>
@@ -219,6 +235,7 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
         <NotifyPrompt />
         {!computers.length && (
           <div className="empty">
+            <div className="empty-art" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="12" rx="2" /><path d="M8 21h8M12 17v4" /></svg></div>
             <p><strong>No computer is linked yet.</strong></p>
             <p>In Pitwall on your computer, open Settings, then Remote, enter this site's address and choose Link this computer.</p>
           </div>
@@ -231,20 +248,20 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
             <section key={c.id} className="computer">
               <div className="computer-head">
                 <span className="computer-name">{c.name}</span>
-                <span className={`status tone-${state.tone}`}>{state.text}</span>
+                <span className={`status tone-${state.tone}`}><span className="dot" />{state.text}</span>
                 {trusted && c.online && (
                   <a href={`/new/${c.id}`} className="icon-button plain" aria-label={`New session on ${c.name}`} onClick={(e) => { e.preventDefault(); go(`/new/${c.id}`) }}><PlusIcon /></a>
                 )}
               </div>
               {!trusted && c.online && (
-                <div className="notice">
+                <div className="notice accent">
                   <p>This device isn't trusted by {c.name} yet, so it can't read its sessions.</p>
                   <button className="primary" onClick={() => void askTrust(c.id)}>Trust this device</button>
                 </div>
               )}
               {!trusted && !c.online && <div className="notice muted"><p>Turn Remote on in Pitwall there to see its sessions.</p></div>}
               {trusted && !list.length && <div className="notice muted"><p>{filter ? 'Nothing here.' : c.online ? 'No sessions are shared.' : 'No saved chats.'}</p></div>}
-              {list.map((s) => <SessionRow key={s.id} computer={c.id} s={s} selected={selected === chatKey(c.id, s.id)} now={now} />)}
+              {list.length > 0 && <div className="group">{list.map((s) => <SessionRow key={s.id} computer={c.id} s={s} selected={selected === chatKey(c.id, s.id)} now={now} />)}</div>}
             </section>
           )
         })}
@@ -256,7 +273,7 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
 // ---- One chat ----
 
 function MessageView({ m }: { m: ChatItem }): React.JSX.Element {
-  if (m.role === 'tool') return <div className="msg tool"><span className="tool-dot" />{m.text}</div>
+  if (m.role === 'tool') return <div className="msg tool"><span className="tool-chip"><span className="tool-dot" /><span>{m.text}</span></span></div>
   if (m.role === 'user') return <div className="msg user"><div className="bubble">{m.text}{m.cut && <span className="cut"> … cut</span>}</div></div>
   return (
     <div className="msg assistant">
@@ -320,7 +337,7 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
           <h2>{info?.title ?? 'Session'}</h2>
           <span className="session-meta">{[computerName, info?.project, info?.branch].filter(Boolean).join(' · ')}</span>
         </div>
-        {st?.label && <span className={`status tone-${st.tone}`}>{st.label}</span>}
+        {st?.label && <span className={`status pill tone-${st.tone}`}><span className="dot" />{st.label}</span>}
       </header>
       {!trusted ? (
         <div className="empty"><p>This device isn't trusted by that computer.</p></div>
@@ -335,7 +352,7 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
             alignToBottom followOutput={(bottom) => (bottom ? 'auto' : false)} startReached={older} increaseViewportBy={600}
             atBottomThreshold={60} atBottomStateChange={(b) => { setAtBottom(b); if (b) setUnseen(false) }}
             computeItemKey={(_i, m) => m.seq} itemContent={(_i, m) => <MessageView m={m} />}
-            components={{ Header: () => <div className="chat-top">{chat.loadingOlder ? 'Loading older messages…' : chat.more ? '' : 'Older messages are not kept here.'}</div>, Footer: footer }}
+            components={{ Header: () => <div className="chat-top">{chat.loadingOlder ? 'Loading older messages…' : chat.more ? '' : 'This is where the chat starts.'}</div>, Footer: footer }}
           />
           {unseen && (
             <button className="new-messages" onClick={() => { list.current?.scrollToIndex({ index: 'LAST', behavior: 'smooth' }); setUnseen(false) }}>New messages</button>
@@ -448,7 +465,7 @@ function NotifyPrompt(): React.JSX.Element | null {
   if (state !== 'off' || !trusted || hidden) return null
   const hide = (): void => { localStorage.setItem('pitwall-remote-notify-asked', '1'); setHidden(true) }
   return (
-    <div className="notice">
+    <div className="notice accent">
       <p>Hear on this device when a session needs you?</p>
       <div className="notice-actions">
         <button className="primary" disabled={busy} onClick={() => { void enablePush().then(hide) }}>Turn on notifications</button>
@@ -663,7 +680,7 @@ export default function App(): React.JSX.Element {
       {wide ? (
         <div className="shell">
           <aside className="side"><SessionList selected={chat ? chatKey(chat[1], chat[2]) : undefined} /></aside>
-          <main className="main">{main ?? <div className="empty"><p>Pick a session to read its chat.</p></div>}</main>
+          <main className="main">{main ?? <div className="empty"><p><strong>Pick a session</strong></p><p>Its chat opens here.</p></div>}</main>
         </div>
       ) : (
         <div className="shell narrow">{main ?? <SessionList />}</div>

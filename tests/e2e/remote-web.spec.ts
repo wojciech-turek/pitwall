@@ -66,6 +66,7 @@ async function addAuthenticator(p: Page): Promise<void> {
 }
 
 test.beforeAll(async () => {
+  if (process.platform === 'win32') return
   await build({ configFile: 'remote/web/vite.config.ts', logLevel: 'error' })
   await build({ configFile: 'remote/web/vite.sw.config.ts', logLevel: 'error' })
   dir = await mkdtemp(join(tmpdir(), 'pitwall-remote-web-'))
@@ -140,6 +141,8 @@ test.afterAll(async () => {
 })
 
 test.describe.configure({ mode: 'serial' })
+// The website is the same on every system; it is tested where a full Chromium is installed for it (macOS in CI).
+test.skip(process.platform === 'win32', 'the website is tested on macOS')
 
 test('the first visit with the setup link makes the owner; nobody registers without it', async () => {
   await page.goto(`${url}/`)
@@ -213,7 +216,7 @@ test('a chat opens at its newest message, loads older ones on scrolling up, and 
     await scroller.evaluate((el) => { (el as unknown as { scrollTop: number }).scrollTop = 0 })
     return page.getByText('question 1', { exact: true }).count()
   }, { timeout: 30_000 }).toBe(1)
-  await expect(page.getByText('Older messages are not kept here.')).toBeVisible()
+  await expect(page.getByText('This is where the chat starts.')).toBeVisible()
 
   // Scrolled up, a new message doesn't move the view; it offers a way down.
   await appendFile(transcript, line('user', 'one more thing') + line('assistant', 'Fresh reply from the agent.'))

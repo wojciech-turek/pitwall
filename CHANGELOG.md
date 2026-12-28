@@ -2,6 +2,20 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- **Pitwall Remote: your sessions from your phone.** A website you host yourself shows this computer's sessions and their chats, and lets you write to them, answer them and start new ones. It is off until you link a server and turn it on under **Settings → Remote…**, on macOS and Windows.
+  - **You run the server.** It is one small Node program for a cheap Linux machine; `remote/README.md` in the repository has the setup script and the steps. Sign-in is by passkey, and only the first person to open the one-time setup link can register.
+  - **The server can't read your chats.** Session names, chats and notifications are sealed on this computer with a key the server never has. A phone or browser gets that key only when you approve it here, by comparing a six-digit code that both show.
+  - **Read.** The session list with each session's status, and the chats of Claude and Codex sessions: what you wrote, what the agent replied, and one line per tool it used. A chat opens with its last messages and loads older ones as you scroll up.
+  - **Write and answer.** Send a message to an idle session, or stop one that is working. A question with choices shows as buttons. Any other prompt (a permission request, a Codex approval) shows what the terminal shows, with its choices as buttons and a box for a typed reply; nothing is pressed if the terminal has changed since you read it.
+  - **Start a session** in any folder, on a new branch named after its title. Never in bypass mode.
+  - **Notifications** on the phone when a session needs you, and if you want when one finishes. On an iPhone they need the site added to the Home Screen. None are sent while you are using this computer.
+  - **You stay in control here.** Remote turns itself off after 8 or 24 hours unless you choose otherwise, and by default deletes this computer's chats from the server when it does. Share every session or only the ones you pick. Trust a device until you remove it or for 30 days. Two switches say whether trusted devices may write to sessions and start them. A list shows what your devices did, and a **Remote on** pill in the title bar shows while it is on.
+  - Limits: whoever controls your server could change the website's code, and with it use a trusted device's access, so host it on a machine you control. The question buttons follow how Claude Code's question prompt takes keys today; if a later Claude Code changes that, **Show the terminal** still answers any prompt. Images in a chat are not shown.
+
 ## [0.8.3] - 2026-12-23
 
 ### Fixed

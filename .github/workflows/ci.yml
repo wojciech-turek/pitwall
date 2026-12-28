@@ -41,6 +41,8 @@ jobs:
       - run: brew install tmux
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      # The Pitwall Remote website is tested in a real browser (tests/e2e/remote-web.spec.ts).
+      - run: pnpm exec playwright install chromium
       - run: pnpm test:e2e
       - if: failure()
         uses: actions/upload-artifact@v4
