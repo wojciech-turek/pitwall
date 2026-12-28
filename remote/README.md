@@ -1,6 +1,7 @@
 # Pitwall Remote
 
-A website for reading your Pitwall sessions and their chats from a phone or another computer. Design:
+A website for reading your Pitwall sessions and their chats, writing to them and answering them, from a phone or
+another computer. Design:
 `docs/research/2026-12-28-pitwall-remote-design.md`.
 
 - `server/`: one Node program. It serves the website, signs the owner in with a passkey, links computers, and stores
@@ -25,8 +26,20 @@ Passkeys belong to the domain name: changing it later means setting up and trust
 
 ## What is built
 
-Read-only: the session list with status, and Claude chats (text and one line per tool use). Not yet: sending
-messages, notifications, Codex chats, answering permission requests, choosing which sessions are shared.
+- The session list with status, and the chats of Claude and Codex sessions (text, and one line per tool use).
+- Writing to a session: the message is sealed and signed on the device, and Pitwall types it into the session's
+  terminal, only while its agent is idle at its prompt.
+- Answering: a question with choices (Claude's AskUserQuestion) as buttons; any other prompt (a permission request, a
+  Codex approval) by showing what the terminal shows and pressing one of a fixed set of keys. Keys are pressed only
+  while the session waits for the person.
+- Starting a session in a folder, on a new branch named after its title. Never in bypass mode.
+- Notifications by web push (on an iPhone: only for the site on the Home Screen). What one says is sealed on the
+  computer and opened by the site's service worker; none are sent while the person is at the computer.
+- In Pitwall, under Settings, Remote: share every session or only picked ones, trust a device until removed or for 30
+  days, and a list of what devices did.
+
+The question buttons depend on how Claude Code's question prompt takes keys (`src/shared/remote/answers.ts`, checked
+by hand against Claude Code 2.1.358). If a later version changes it, "Show the terminal" still answers any prompt.
 
 ## Tests
 
