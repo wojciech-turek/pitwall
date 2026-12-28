@@ -36,6 +36,8 @@ import { releasesUrl, UpdateChecker } from './updates'
 import { accountKey, accountLabel, defaultAccountDir, sessionConfigDir } from './accounts'
 import { RemoteService, type Secrets } from './remote/service'
 import { findTranscript } from './remote/transcript'
+import { findCodexRollout } from './handoff'
+import { agentOf } from '@shared/types'
 import { AccountsService, isLoginTerm } from './accounts-service'
 import { AllAccounts } from './all-accounts'
 import { CodexAccounts } from './codex-accounts'
@@ -434,6 +436,7 @@ async function bootstrap(): Promise<void> {
       const sp = store.state.subProjects.find((x) => x.id === s.subProjectId)
       const project = store.state.projects.find((p) => p.id === sp?.projectId)
       const ctx = { settings: store.state.settings, home, env }
+      if (agentOf(s) === 'codex') return project && s.claudeSessionId ? findCodexRollout(sessionConfigDir(project, s, ctx), s.claudeSessionId) : null
       return findTranscript(project ? sessionConfigDir(project, s, ctx) : defaultAccountDir(ctx), s.cwd, s.claudeSessionId)
     },
     actions: {

@@ -529,7 +529,7 @@ export class RemoteService {
     const sameFile = follows && had.file === file
     let read: Awaited<ReturnType<typeof readNew>>
     try {
-      read = await readNew(file, sameFile ? had : undefined)
+      read = await readNew(file, sameFile ? had : undefined, agentOf(s))
     } catch {
       return // the transcript isn't there yet
     }

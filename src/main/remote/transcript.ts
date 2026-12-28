@@ -158,18 +158,90 @@ export async function findTranscript(configDir: string, cwd: string, claudeId: s
   return null
 }
 
-/** Where reading a transcript stopped. `head` is the start of the file, to tell a rewritten file from a longer one. */
-export interface ReadMark { file: string; offset: number }
+// ---- Codex ----
+
+const rec = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null)
+const codexText = (content: unknown): string =>
+  Array.isArray(content) ? content.map((x) => str(rec(x)?.text)).filter(Boolean).join('\n') : str(content)
+
+/** The shell command Codex ran: its argv's script (`zsh -lc "<script>"`), else the argv joined. */
+function codexCommand(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (!Array.isArray(v)) return ''
+  const argv = v.map((x) => String(x))
+  const c = argv.findIndex((x) => x === '-lc' || x === '-c' || x === '/c' || x === '-Command')
+  return c >= 0 && c + 1 < argv.length ? argv[c + 1] : argv.join(' ')
+}
+
+/**
+ * The chat messages in one line of a Codex rollout (`sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`). Codex 0.170 and
+ * later record each finished item (`items`); older ones their messages and tool calls (`old`). A rollout with items
+ * has the old records too, so a reader takes one kind or the other (as handoff.ts does).
+ */
+export function codexLineMessages(line: string): { items: RemoteMessage[]; old: RemoteMessage[] } {
+  const none = { items: [], old: [] }
+  if (!line.includes('"event_msg"') && !line.includes('"response_item"')) return none
+  let r: Record<string, unknown> | null
+  try { r = rec(JSON.parse(line)) } catch { return none }
+  const p = rec(r?.payload)
+  if (!r || !p) return none
+  const at = Date.parse(str(r.timestamp)) || 0
+  const say = (role: RemoteMessage['role'], text: string): RemoteMessage[] => (text.trim() ? [{ role, at, ...(role === 'tool' ? { text: oneLine(text) } : capped(text)) }] : [])
+  if (r.type === 'event_msg' && p.type === 'item_completed') {
+    const item = rec(p.item)
+    switch (item?.type) {
+      case 'UserMessage': return { items: say('user', codexText(item.content)), old: [] }
+      case 'AgentMessage': return { items: say('assistant', codexText(item.content)), old: [] }
+      case 'CommandExecution': return { items: say('tool', `Ran ${codexCommand(item.command).split('\n')[0]}`), old: [] }
+      case 'FileChange': {
+        const paths = Array.isArray(item.changes) ? item.changes.map((x) => (typeof x === 'string' ? x : str(rec(x)?.path))) : Object.keys(rec(item.changes) ?? {})
+        return { items: paths.filter(Boolean).flatMap((f) => say('tool', `Edited ${basename(f)}`)), old: [] }
+      }
+      case 'McpToolCall': return { items: say('tool', `Used ${str(item.tool) || 'a tool'}${str(item.server) ? ` (${str(item.server)})` : ''}`), old: [] }
+      case 'WebSearch': return { items: say('tool', `Searched the web: ${str(item.query)}`), old: [] }
+      default: return none
+    }
+  }
+  if (r.type === 'event_msg' && p.type === 'user_message') return { items: [], old: say('user', str(p.message)) }
+  if (r.type === 'event_msg' && p.type === 'agent_message') return { items: [], old: say('assistant', str(p.message)) }
+  if (r.type === 'response_item' && p.type === 'function_call' && (p.name === 'shell' || p.name === 'exec_command' || p.name === 'container.exec')) {
+    let a: unknown = p.arguments
+    if (typeof a === 'string') { try { a = JSON.parse(a) } catch { a = null } }
+    const cmd = codexCommand(rec(a)?.command ?? rec(a)?.cmd)
+    return { items: [], old: cmd ? say('tool', `Ran ${cmd.split('\n')[0]}`) : [] }
+  }
+  if (r.type === 'response_item' && p.type === 'custom_tool_call' && p.name === 'apply_patch') {
+    const files = [...str(p.input).matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1].trim())
+    return { items: [], old: files.flatMap((f) => say('tool', `Edited ${basename(f)}`)) }
+  }
+  return none
+}
+
+/**
+ * Where reading a transcript stopped. `items`: a Codex rollout that records finished items (see codexLineMessages).
+ */
+export interface ReadMark { file: string; offset: number; items?: boolean }
 
 /**
  * The messages added to a transcript since `mark` (all of it without one), and the new mark. A file that got shorter
  * was rewritten: it is read again from the start, and `restarted` says so.
  */
-export async function readNew(file: string, mark: ReadMark | undefined): Promise<{ messages: RemoteMessage[]; mark: ReadMark; restarted: boolean }> {
+export async function readNew(file: string, mark: ReadMark | undefined, agent: 'claude' | 'codex' = 'claude'): Promise<{ messages: RemoteMessage[]; mark: ReadMark; restarted: boolean }> {
   const size = (await stat(file)).size
   const same = mark?.file === file && mark.offset <= size
   const from = same ? mark.offset : 0
   const messages: RemoteMessage[] = []
-  const offset = size > from ? await readLines(file, from, (line) => { messages.push(...lineMessages(line)) }) : from
-  return { messages, mark: { file, offset }, restarted: !!mark && !same }
+  if (agent === 'claude') {
+    const offset = size > from ? await readLines(file, from, (line) => { messages.push(...lineMessages(line)) }) : from
+    return { messages, mark: { file, offset }, restarted: !!mark && !same }
+  }
+  const old: RemoteMessage[] = []
+  let items = same && mark.items === true
+  const offset = size > from ? await readLines(file, from, (line) => {
+    const got = codexLineMessages(line)
+    if (line.includes('"item_completed"')) items = true
+    messages.push(...got.items)
+    old.push(...got.old)
+  }) : from
+  return { messages: items ? messages : old, mark: { file, offset, ...(items ? { items: true } : {}) }, restarted: !!mark && !same }
 }

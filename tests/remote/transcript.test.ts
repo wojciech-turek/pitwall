@@ -93,3 +93,47 @@ describe('reading a transcript as it grows', () => {
     expect(mark.offset).toBe(end)
   })
 })
+
+describe('a Codex rollout', () => {
+  const row = (type: string, payload: unknown): string => `${JSON.stringify({ timestamp: '2026-12-28T10:00:00.000Z', type, payload })}\n`
+  const done = (item: unknown): string => row('event_msg', { type: 'item_completed', item })
+
+  it('is read from its finished items, leaving out the older records of the same things', async () => {
+    const { mkdtemp, writeFile, appendFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { readNew } = await import('../../src/main/remote/transcript')
+    const file = join(await mkdtemp(join(tmpdir(), 'pitwall-codex-')), 'rollout.jsonl')
+    await writeFile(file,
+      row('session_meta', { id: 'x' })
+      + row('event_msg', { type: 'user_message', message: 'fix the build' })
+      + done({ type: 'UserMessage', content: [{ type: 'text', text: 'fix the build' }] })
+      + done({ type: 'CommandExecution', command: ['zsh', '-lc', 'pnpm build\necho done'], exit_code: 0 })
+      + done({ type: 'FileChange', changes: { '/work/src/app.ts': {} } })
+      + row('event_msg', { type: 'agent_message', message: 'The build passes.' })
+      + done({ type: 'AgentMessage', content: [{ type: 'text', text: 'The build passes.' }] }))
+    const first = await readNew(file, undefined, 'codex')
+    expect(first.messages.map((m) => [m.role, m.text])).toEqual([['user', 'fix the build'], ['tool', 'Ran pnpm build'], ['tool', 'Edited app.ts'], ['assistant', 'The build passes.']])
+    expect(first.mark.items).toBe(true)
+    // Later reads of the same file keep taking the items, also when a read holds only an older record.
+    await appendFile(file, row('event_msg', { type: 'user_message', message: 'thanks' }))
+    const second = await readNew(file, first.mark, 'codex')
+    expect(second.messages).toEqual([])
+    await appendFile(file, done({ type: 'UserMessage', content: 'thanks' }))
+    expect((await readNew(file, second.mark, 'codex')).messages.map((m) => m.text)).toEqual(['thanks'])
+  })
+
+  it('from an older Codex is read from its messages and tool calls', async () => {
+    const { mkdtemp, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { readNew } = await import('../../src/main/remote/transcript')
+    const file = join(await mkdtemp(join(tmpdir(), 'pitwall-codex-')), 'rollout.jsonl')
+    await writeFile(file,
+      row('event_msg', { type: 'user_message', message: 'fix the build' })
+      + row('response_item', { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['bash', '-lc', 'make'] }) })
+      + row('response_item', { type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n' })
+      + row('event_msg', { type: 'agent_message', message: 'Fixed.' }))
+    expect((await readNew(file, undefined, 'codex')).messages.map((m) => [m.role, m.text])).toEqual([['user', 'fix the build'], ['tool', 'Ran make'], ['tool', 'Edited a.ts'], ['assistant', 'Fixed.']])
+  })
+})

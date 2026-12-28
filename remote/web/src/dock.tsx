@@ -127,7 +127,11 @@ const KEYS: [RemoteKey, string, string][] = [
 ]
 
 /** What the session's terminal shows, and the keys that answer a prompt there. */
-function TerminalPrompt({ computer, session, why, onQuestion }: { computer: string; session: string; why: string; onQuestion?: () => void }): React.JSX.Element {
+const CODEX_KEYS: [RemoteKey, string, string][] = [
+  ['y', 'y', 'Press y'], ['n', 'n', 'Press n'], ['1', '1', 'Press 1'], ['2', '2', 'Press 2'], ['Up', '↑', 'Up'], ['Down', '↓', 'Down'], ['Enter', 'Enter', 'Enter'], ['Escape', 'Esc', 'Escape']
+]
+
+function TerminalPrompt({ computer, session, why, codex, onQuestion }: { computer: string; session: string; why: string; codex: boolean; onQuestion?: () => void }): React.JSX.Element {
   const [screen, setScreen] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -151,7 +155,7 @@ function TerminalPrompt({ computer, session, why, onQuestion }: { computer: stri
       <pre ref={view} className="screen" tabIndex={0} aria-label="What the terminal shows">{screen ?? (error ? '' : 'Loading…')}</pre>
       {error && <p className="dock-error" role="alert">{error}</p>}
       <div className="keys">
-        {KEYS.map(([key, label, name]) => <button key={key} className="key" aria-label={name} disabled={busy} onClick={() => void run([key])}>{label}</button>)}
+        {(codex ? CODEX_KEYS : KEYS).map(([key, label, name]) => <button key={key} className="key" aria-label={name} disabled={busy} onClick={() => void run([key])}>{label}</button>)}
       </div>
       {onQuestion && <button className="link" onClick={onQuestion}>Show the question as buttons</button>}
     </div>
@@ -171,7 +175,7 @@ export function Dock({ id, computer, session, info, items, online, onSent }: {
     if (info.needsInput === 'question') for (let i = items.length - 1; i >= 0 && i >= items.length - 40 && !question; i--) question = items[i].question
     if (question && !terminal) return <QuestionCard key={question.id} computer={computer} session={session} question={question} onTerminal={() => setTerminal(true)} />
     const why = info.needsInput === 'permission' ? 'It is asking for permission.' : info.needsInput === 'question' ? 'It asked a question.' : 'It is waiting for you.'
-    return <TerminalPrompt computer={computer} session={session} why={why} onQuestion={question ? () => setTerminal(false) : undefined} />
+    return <TerminalPrompt computer={computer} session={session} why={why} codex={info.agent === 'codex'} onQuestion={question ? () => setTerminal(false) : undefined} />
   }
   return <Composer id={id} computer={computer} session={session} info={info} onSent={onSent} />
 }
