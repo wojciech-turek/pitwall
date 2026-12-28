@@ -44,6 +44,9 @@ export interface RemoteDeps {
     send(sessionId: string, text: string): Promise<void>
     press(sessionId: string, steps: KeyStep[]): Promise<void>
     screen(sessionId: string): Promise<string>
+    /** Starts a session in that folder; resolves to its id. Never in bypass mode: that is chosen at the computer. */
+    start?(folderId: string, title: string, prompt: string | undefined, agent: 'claude' | 'codex' | undefined): Promise<string>
+    codexAvailable?(): Promise<boolean>
   }
   /** The person is at this computer now (keyboard or mouse used in the last minute): their phone is left in peace. */
   atComputer?: () => boolean
@@ -726,7 +729,27 @@ export class RemoteService {
 
   private async run(cmd: RemoteCommand, device: TrustedDevice): Promise<RemoteResult> {
     const actions = this.d.actions
-    if (!actions || !cmd || typeof cmd !== 'object' || typeof cmd.session !== 'string') throw new Error('This computer can not do that.')
+    if (!actions || !cmd || typeof cmd !== 'object') throw new Error('This computer can not do that.')
+    if (cmd.kind === 'folders') {
+      const snap = this.d.snapshot()
+      const folders = snap.subProjects.map((sp) => ({ id: sp.id, project: snap.projects.find((p) => p.id === sp.projectId)?.name ?? '', name: sp.name }))
+      return { ok: true, folders, codex: (await actions.codexAvailable?.().catch(() => false)) === true }
+    }
+    if (cmd.kind === 'start') {
+      const title = typeof cmd.title === 'string' ? cmd.title.replace(/\s+/g, ' ').trim() : ''
+      const prompt = typeof cmd.prompt === 'string' && cmd.prompt.trim() ? cmd.prompt.trim() : undefined
+      if (!title || title.length > 200) throw new Error('Give the session a title (up to 200 characters).')
+      if (prompt && prompt.length > SEND_MAX) throw new Error('That message is too long.')
+      if (!this.d.snapshot().subProjects.some((sp) => sp.id === cmd.folder)) throw new Error('That folder is no longer there.')
+      if (!actions.start) throw new Error('This computer can not start sessions from here.')
+      const id = await actions.start(cmd.folder, title, prompt, cmd.agent === 'codex' ? 'codex' : cmd.agent === 'claude' ? 'claude' : undefined)
+      // What was started from a device is shared with it, also when only picked sessions are.
+      if (this.state.share === 'picked') this.state.picked = [...new Set([...(this.state.picked ?? []), id])]
+      this.note(device, `Started ${title}`)
+      this.scheduleFlush()
+      return { ok: true, session: id }
+    }
+    if (typeof cmd.session !== 'string') throw new Error('This computer can not do that.')
     const s = this.shared().find((x) => x.id === cmd.session)
     if (!s) throw new Error('That session is no longer there.')
     const screen = async (): Promise<string> => (await actions.screen(s.id)).replace(/\s+$/, '').split('\n').slice(-SCREEN_LINES).join('\n')

@@ -480,4 +480,35 @@ describe('remote service', () => {
     await again.start()
     expect(again.view().devices).toEqual([])
   })
+
+  it('a trusted device lists the folders and starts a session, which it is then shared', async () => {
+    const started: unknown[] = []
+    const s = makeService({
+      actions: {
+        send: async () => {}, press: async () => {}, screen: async () => '',
+        start: async (folder, title, prompt, agent) => {
+          if (title === 'Broken') throw new Error('shop-api has no commits yet.')
+          started.push([folder, title, prompt, agent])
+          setSnapshot([...snap.sessions, session('s_new', title, { status: 'working' })])
+          return 's_new'
+        },
+        codexAvailable: async () => true
+      }
+    })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    await s.setShare('picked')
+    expect(await device.command(computer, { kind: 'folders' })).toEqual({ ok: true, folders: [{ id: 'sp_1', project: 'shop', name: 'shop-api' }], codex: true })
+    expect(await device.command(computer, { kind: 'start', folder: 'sp_1', title: '  Add  rate limits ', prompt: ' limit logins ', agent: 'codex' })).toEqual({ ok: true, session: 's_new' })
+    expect(started).toEqual([['sp_1', 'Add rate limits', 'limit logins', 'codex']])
+    expect(s.view()).toMatchObject({ picked: ['s_new'], activity: [{ text: 'Started Add rate limits' }] })
+    await until('the new session on the device', async () => (await device.sessions(computer)).some((x) => x.id === 's_new'))
+    // What the computer refuses, and what makes no sense, comes back as a sentence.
+    expect(await device.command(computer, { kind: 'start', folder: 'sp_1', title: 'Broken' })).toEqual({ ok: false, error: 'shop-api has no commits yet.' })
+    expect(await device.command(computer, { kind: 'start', folder: 'nope', title: 'X' })).toEqual({ ok: false, error: 'That folder is no longer there.' })
+    expect(await device.command(computer, { kind: 'start', folder: 'sp_1', title: '  ' })).toMatchObject({ ok: false })
+    expect(started).toHaveLength(1)
+  })
 })

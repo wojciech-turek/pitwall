@@ -36,6 +36,7 @@ import { releasesUrl, UpdateChecker } from './updates'
 import { accountKey, accountLabel, defaultAccountDir, sessionConfigDir } from './accounts'
 import { RemoteService, type Secrets } from './remote/service'
 import { findTranscript } from './remote/transcript'
+import { randomUUID } from 'node:crypto'
 import { findCodexRollout } from './handoff'
 import { agentOf } from '@shared/types'
 import { AccountsService, isLoginTerm } from './accounts-service'
@@ -442,7 +443,13 @@ async function bootstrap(): Promise<void> {
     actions: {
       send: (id, text) => mgr.sendText(id, text),
       press: (id, steps) => mgr.pressKeys(id, steps),
-      screen: (id) => mgr.screenOf(id)
+      screen: (id) => mgr.screenOf(id),
+      start: async (subProjectId, title, initialPrompt, agent) => {
+        const res = await mgr.start({ requestId: randomUUID(), subProjectId, title, branchMode: 'new', branch: '', initialPrompt, ...(agent ? { agent } : {}) }, () => {})
+        if (!res.ok) throw new Error(res.error)
+        return res.sessionId
+      },
+      codexAvailable: () => codexAvailable({ exec, paths, env })
     },
     atComputer: () => !QUIET && powerMonitor.getSystemIdleTime() < 60,
     openExternal: (url) => { if (!QUIET) void shell.openExternal(url) },

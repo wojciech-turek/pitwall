@@ -297,7 +297,7 @@ const commands = new Map<string, { computer: string; done: (r: RemoteResult) => 
  * key and signed by this device, so the server can neither read it nor make one up. Always answers; `ok: false`
  * comes with a sentence saying why.
  */
-export async function command(computer: string, cmd: RemoteCommand): Promise<RemoteResult> {
+export async function command(computer: string, cmd: RemoteCommand, waitMs = 20_000): Promise<RemoteResult> {
   const key = keys.get(computer)
   if (!device || !key) return { ok: false, error: "This device isn't trusted by that computer." }
   if (ws?.readyState !== WebSocket.OPEN) return { ok: false, error: 'Not connected. Try again in a moment.' }
@@ -309,7 +309,7 @@ export async function command(computer: string, cmd: RemoteCommand): Promise<Rem
   return new Promise((done) => {
     commands.set(id, { computer, done })
     send({ t: 'to-computer', computer, msg: { t: 'command', device: device!.id, id, at, sealed, signature } })
-    setTimeout(() => { if (commands.delete(id)) done({ ok: false, error: "The computer didn't answer. Check there that it was done before trying again." }) }, 20_000)
+    setTimeout(() => { if (commands.delete(id)) done({ ok: false, error: "The computer didn't answer. Check there that it was done before trying again." }) }, waitMs)
   })
 }
 
@@ -321,7 +321,11 @@ async function onCommandDone(computer: string, msg: Extract<ComputerToDevice, { 
   const key = keys.get(computer)
   try {
     const r = JSON.parse(await unseal(key!, resultContext(computer, device!.id, msg.id), msg.sealed)) as RemoteResult
-    waiting.done({ ok: r.ok === true, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined })
+    waiting.done({
+      ok: r.ok === true, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined,
+      session: typeof r.session === 'string' ? r.session : undefined, codex: r.codex === true,
+      folders: Array.isArray(r.folders) ? r.folders.filter((f) => f && typeof f.id === 'string').map((f) => ({ id: f.id, project: String(f.project ?? ''), name: String(f.name ?? '') })) : undefined
+    })
   } catch {
     waiting.done({ ok: false, error: "The computer's answer could not be read." })
   }

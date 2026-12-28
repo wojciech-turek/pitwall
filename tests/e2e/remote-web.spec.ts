@@ -110,7 +110,14 @@ test.beforeAll(async () => {
         did.push(['press', id, steps])
         setSessions((x) => (x.id === id ? { ...x, status: 'working', needsInput: undefined } : x))
       },
-      screen: async () => PROMPT
+      screen: async () => PROMPT,
+      start: async (folder, title, prompt, agent) => {
+        did.push(['start', folder, title, prompt, agent])
+        snap = { ...snap, sessions: [...snap.sessions, session('s_5', title, { status: 'working' })] }
+        for (const cb of [...snapListeners]) cb()
+        return 's_5'
+      },
+      codexAvailable: async () => true
     },
     openExternal: (u) => { opened.push(u) },
     hostName: 'Test Mac', pollMs: 200
@@ -317,6 +324,26 @@ test('a question with choices is answered with buttons', async () => {
   await page.getByRole('link', { name: 'All sessions' }).click()
   await page.getByText('Fix login').click()
   await expect(page.getByText('please also add tests')).toBeVisible()
+})
+
+test('a session is started from the phone and opens when it is there', async () => {
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByRole('link', { name: 'New session on Studio Mac' }).click()
+  await expect(page.getByRole('heading', { name: 'New session' })).toBeVisible()
+  const start = page.getByRole('button', { name: 'Start session' })
+  await expect(start).toBeDisabled()
+  await expect(page.getByLabel('Folder')).toHaveValue('sp_1')
+  await page.getByLabel('Title').fill('Add rate limits')
+  await page.getByLabel('First message').fill('Limit logins to five a minute.')
+  await page.getByRole('radio', { name: 'Codex' }).click()
+  await page.screenshot({ path: join(SCREENS, 'remote-web-new-session.png') })
+  await start.click()
+  await expect.poll(() => did.at(-1)).toEqual(['start', 'sp_1', 'Add rate limits', 'Limit logins to five a minute.', 'codex'])
+  await expect(page.getByRole('heading', { name: 'Add rate limits' })).toBeVisible()
+  snap = { ...snap, sessions: snap.sessions.filter((x) => x.id !== 's_5') }
+  for (const cb of [...snapListeners]) cb()
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByText('Fix login').click()
 })
 
 test('notifications: turned on with a tap, sent sealed, and opened by the service worker into words', async () => {

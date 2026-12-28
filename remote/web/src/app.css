@@ -151,3 +151,12 @@ button.link:hover { background: none; text-decoration: underline; }
 @media (prefers-reduced-motion: no-preference) { .option, .send { transition: background-color .12s, border-color .12s; } }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .check input { width: 22px; height: 22px; accent-color: var(--accent); }
+.block.form { display: flex; flex-direction: column; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 6px; color: var(--text-muted); font-size: 13px; }
+.field input, .field select, .field textarea { min-height: 44px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-app); color: var(--text); font: inherit; font-size: 16px; }
+.field textarea { resize: vertical; }
+.segments { display: flex; gap: 8px; }
+.segments button { flex: 1; }
+.segments button.on { border-color: var(--accent); background: #2a2218; color: var(--accent); font-weight: 600; }
+.computer-head .computer-name { margin-right: auto; }
+.computer-head .icon-button.plain { margin: -6px -6px -6px 0; color: var(--accent); }

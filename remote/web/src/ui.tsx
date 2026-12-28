@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
-import type { ComputerInfo, RemoteSession } from '@shared/remote/protocol'
+import type { ComputerInfo, RemoteFolder, RemoteSession } from '@shared/remote/protocol'
 import Markdown from '../../../src/renderer/src/components/Markdown'
-import { askTrust, closeTrust, loadOlder, openChat, signOut, start, useRemote, type ChatItem } from './client'
+import { askTrust, closeTrust, command, loadOlder, openChat, signOut, start, useRemote, type ChatItem } from './client'
 import { chatKey } from './device'
 import { Dock } from './dock'
 import { call } from './http'
@@ -223,6 +223,9 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
               <div className="computer-head">
                 <span className="computer-name">{c.name}</span>
                 <span className={`status tone-${state.tone}`}>{state.text}</span>
+                {trusted && c.online && (
+                  <a href={`/new/${c.id}`} className="icon-button plain" aria-label={`New session on ${c.name}`} onClick={(e) => { e.preventDefault(); go(`/new/${c.id}`) }}><PlusIcon /></a>
+                )}
               </div>
               {!trusted && c.online && (
                 <div className="notice">
@@ -394,6 +397,87 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
   )
 }
 
+// ---- Start a session ----
+
+const PlusIcon = (): React.JSX.Element => (
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
+)
+
+function NewSession({ computer, wide }: { computer: string; wide: boolean }): React.JSX.Element {
+  const name = useRemote((s) => s.computers.find((c) => c.id === computer)?.name ?? 'that computer')
+  const ready = useRemote((s) => s.connected && !!s.trustedBy[computer])
+  const [folders, setFolders] = useState<RemoteFolder[] | null>(null)
+  const [codex, setCodex] = useState(false)
+  const [folder, setFolder] = useState('')
+  const [title, setTitle] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [agent, setAgent] = useState<'claude' | 'codex'>('claude')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!ready) return
+    let live = true
+    void command(computer, { kind: 'folders' }).then((r) => {
+      if (!live) return
+      if (!r.ok || !r.folders) { setError(r.error ?? 'The folders could not be listed.'); setFolders([]); return }
+      setFolders(r.folders)
+      setCodex(r.codex === true)
+      setFolder((f) => f || r.folders![0]?.id || '')
+    })
+    return () => { live = false }
+  }, [computer, ready])
+  const start = async (): Promise<void> => {
+    setBusy(true)
+    setError('')
+    const r = await command(computer, { kind: 'start', folder, title, prompt: prompt.trim() || undefined, agent }, 90_000)
+    setBusy(false)
+    if (r.ok && r.session) go(`/c/${computer}/${r.session}`, true)
+    else setError(r.error ?? 'The session could not be started.')
+  }
+  const projects = [...new Set((folders ?? []).map((f) => f.project))]
+  return (
+    <div className="page">
+      <header className="chat-head">
+        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); go('/') }}><BackIcon /></a>}
+        <div className="chat-title"><h2>New session</h2><span className="session-meta">on {name}</span></div>
+      </header>
+      <div className="page-scroll">
+        <section className="block form">
+          {folders === null ? <p className="muted">Loading the folders…</p> : !folders.length ? <p className="muted">There is no folder to start a session in. Add one in Pitwall on the computer.</p> : (
+            <>
+              <label className="field">Folder
+                <select value={folder} onChange={(e) => setFolder(e.target.value)}>
+                  {projects.map((p) => (
+                    <optgroup key={p} label={p || 'Folders'}>
+                      {folders.filter((f) => f.project === p).map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+              <label className="field">Title
+                <input value={title} maxLength={200} placeholder="What is it about?" onChange={(e) => setTitle(e.target.value)} />
+              </label>
+              <label className="field">First message
+                <textarea rows={5} value={prompt} placeholder="What should it do? You can also write this later." onChange={(e) => setPrompt(e.target.value)} />
+              </label>
+              {codex && (
+                <div className="segments" role="radiogroup" aria-label="Agent">
+                  {(['claude', 'codex'] as const).map((a) => <button key={a} role="radio" aria-checked={agent === a} className={agent === a ? 'on' : ''} onClick={() => setAgent(a)}>{a === 'claude' ? 'Claude' : 'Codex'}</button>)}
+                </div>
+              )}
+              <p className="muted small">It starts on a new branch named after the title, in its own worktree, as New session does in Pitwall.</p>
+            </>
+          )}
+          {error && <p className="error" role="alert">{error}</p>}
+        </section>
+      </div>
+      <div className="dock">
+        <button className="primary" disabled={busy || !folder || !title.trim()} onClick={() => void start()}>{busy ? 'Starting…' : 'Start session'}</button>
+      </div>
+    </div>
+  )
+}
+
 function Notifications(): React.JSX.Element {
   const { state, whenDone, busy, error } = usePush()
   useEffect(() => { void refreshPush() }, [])
@@ -498,8 +582,10 @@ export default function App(): React.JSX.Element {
   if (phase === 'signin') return <SignIn />
 
   const chat = /^\/c\/([^/]+)\/([^/]+)$/.exec(path)
+  const fresh = /^\/new\/([^/]+)$/.exec(path)
   const main = path === '/link' ? <LinkPage />
     : path === '/devices' ? <Devices wide={wide} />
+      : fresh ? <NewSession key={fresh[1]} computer={fresh[1]} wide={wide} />
       : chat ? <Chat computer={chat[1]} session={chat[2]} wide={wide} />
         : null
   return (

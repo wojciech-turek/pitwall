@@ -67,8 +67,19 @@ export type RemoteCommand =
   | { kind: 'screen'; session: string }
   /** Press keys in a session that is waiting for the person. */
   | { kind: 'keys'; session: string; keys: RemoteKey[] }
+  /** The folders a session can be started in on this computer. */
+  | { kind: 'folders' }
+  /** Start a session in a folder, on a new branch named after the title, with `prompt` as its first message. */
+  | { kind: 'start'; folder: string; title: string; prompt?: string; agent?: RemoteAgent }
 /** A command's outcome. `error` is a sentence for the person; `screen` answers `screen` and follows `keys`. */
-export interface RemoteResult { ok: boolean; error?: string; screen?: string }
+export interface RemoteResult {
+  ok: boolean; error?: string; screen?: string
+  /** Answers `folders`. `codex`: sessions can run Codex there too. */
+  folders?: RemoteFolder[]; codex?: boolean
+  /** Answers `start`: the new session's id. */
+  session?: string
+}
+export interface RemoteFolder { id: string; project: string; name: string }
 /** A message typed on the website is cut here (characters). */
 export const SEND_MAX = 20_000
 
