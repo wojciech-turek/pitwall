@@ -3,7 +3,7 @@ import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import type { ComputerInfo, RemoteFolder, RemoteSession } from '@shared/remote/protocol'
 import Markdown from '../../../src/renderer/src/components/Markdown'
-import { askTrust, closeTrust, command, loadOlder, openChat, signOut, start, useRemote, type ChatItem } from './client'
+import { askTrust, closeTrust, command, confirmTrust, loadOlder, openChat, signOut, start, useRemote, type ChatItem } from './client'
 import { chatKey } from './device'
 import { Dock } from './dock'
 import { call } from './http'
@@ -17,10 +17,18 @@ const subscribe = (cb: () => void): (() => void) => {
   window.addEventListener('popstate', cb)
   return () => { listeners.delete(cb); window.removeEventListener('popstate', cb) }
 }
+/** How many pages deep this visit is: Back leaves a page the way the edge swipe does, without piling up history. */
+let depth = 0
 export function go(to: string, replace = false): void {
   if (replace) history.replaceState(null, '', to)
-  else history.pushState(null, '', to)
+  else { history.pushState(null, '', to); depth++ }
   for (const cb of [...listeners]) cb()
+}
+window.addEventListener('popstate', () => { depth = Math.max(0, depth - 1) })
+/** To the list: back if that is where the person came from, else in place of this page. */
+export function goHome(): void {
+  if (depth > 0) history.back()
+  else go('/', true)
 }
 const usePath = (): string => useSyncExternalStore(subscribe, () => location.pathname)
 
@@ -197,7 +205,7 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
         <div className="list-title">
           <h1>Sessions</h1>
           {!connected && <span className="offline-note">Reconnecting…</span>}
-          <a href="/devices" className="icon-button" aria-label="This device and security" onClick={(e) => { e.preventDefault(); go('/devices') }}><ShieldIcon /></a>
+          <a href="/devices" className="icon-button plain" aria-label="Settings" onClick={(e) => { e.preventDefault(); go('/devices') }}><GearIcon /></a>
         </div>
         <div className="chips">
           {chips.map(([f, label]) => (
@@ -208,6 +216,7 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
         </div>
       </header>
       <div className="list-scroll">
+        <NotifyPrompt />
         {!computers.length && (
           <div className="empty">
             <p><strong>No computer is linked yet.</strong></p>
@@ -234,7 +243,7 @@ function SessionList({ selected }: { selected?: string }): React.JSX.Element {
                 </div>
               )}
               {!trusted && !c.online && <div className="notice muted"><p>Turn Remote on in Pitwall there to see its sessions.</p></div>}
-              {trusted && !list.length && <div className="notice muted"><p>{filter ? 'Nothing here.' : c.online ? 'No sessions are shared.' : 'Nothing was left on the server.'}</p></div>}
+              {trusted && !list.length && <div className="notice muted"><p>{filter ? 'Nothing here.' : c.online ? 'No sessions are shared.' : 'No saved chats.'}</p></div>}
               {list.map((s) => <SessionRow key={s.id} computer={c.id} s={s} selected={selected === chatKey(c.id, s.id)} now={now} />)}
             </section>
           )
@@ -273,7 +282,7 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
   const anchor = useRef<number | null>(null)
   const online = useRemote((s) => !!s.computers.find((c) => c.id === computer)?.online)
   /** A message sent from here that the computer has not yet shown in the chat. */
-  const [pending, setPending] = useState<{ text: string; after: number } | null>(null)
+  const [pending, setPending] = useState<{ text: string; after: number; late?: boolean } | null>(null)
 
   useEffect(() => { if (trusted && connected) void openChat(computer, session) }, [computer, session, trusted, connected])
   useEffect(() => { anchor.current = null; setUnseen(false); setPending(null) }, [k])
@@ -291,21 +300,22 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
   useEffect(() => {
     if (!pending) return
     if (items.some((m) => m.seq > pending.after && m.role === 'user')) { setPending(null); return }
-    const t = setTimeout(() => setPending(null), 45_000)
+    if (pending.late) return
+    const t = setTimeout(() => setPending((p) => p && { ...p, late: true }), 30_000)
     return () => clearTimeout(t)
   }, [pending, items])
   const sent = useCallback((text: string) => {
     setPending({ text, after: lastSeq })
     setTimeout(() => list.current?.scrollToIndex({ index: 'LAST', align: 'end' }), 50)
   }, [lastSeq])
-  const footer = useCallback(() => (pending ? <div className="msg user pending"><div className="bubble">{pending.text}</div><span className="pending-note">Sending…</span></div> : <div className="chat-end" />), [pending])
+  const footer = useCallback(() => (pending ? <div className="msg user pending"><div className="bubble">{pending.text}</div><span className="pending-note" role="status">{pending.late ? 'The computer took it, but it has not shown up in the chat yet.' : 'Sending…'}</span>{pending.late && <button className="link" onClick={() => setPending(null)}>Hide</button>}</div> : <div className="chat-end" />), [pending])
 
   const older = useCallback(() => void loadOlder(computer, session), [computer, session])
   const st = info ? STATUS[info.status] ?? STATUS.read : null
   return (
     <div className="chat">
       <header className="chat-head">
-        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); go('/') }}><BackIcon /></a>}
+        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); goHome() }}><BackIcon /></a>}
         <div className="chat-title">
           <h2>{info?.title ?? 'Session'}</h2>
           <span className="session-meta">{[computerName, info?.project, info?.branch].filter(Boolean).join(' · ')}</span>
@@ -325,14 +335,14 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
             alignToBottom followOutput={(bottom) => (bottom ? 'auto' : false)} startReached={older} increaseViewportBy={600}
             atBottomThreshold={60} atBottomStateChange={(b) => { setAtBottom(b); if (b) setUnseen(false) }}
             computeItemKey={(_i, m) => m.seq} itemContent={(_i, m) => <MessageView m={m} />}
-            components={{ Header: () => <div className="chat-top">{chat.loadingOlder ? 'Loading older messages…' : chat.more ? '' : 'The start of what is kept here.'}</div>, Footer: footer }}
+            components={{ Header: () => <div className="chat-top">{chat.loadingOlder ? 'Loading older messages…' : chat.more ? '' : 'Older messages are not kept here.'}</div>, Footer: footer }}
           />
           {unseen && (
             <button className="new-messages" onClick={() => { list.current?.scrollToIndex({ index: 'LAST', behavior: 'smooth' }); setUnseen(false) }}>New messages</button>
           )}
         </div>
       )}
-      {trusted && chat && <Dock id={k} computer={computer} session={session} info={info} items={items} online={online} onSent={sent} />}
+      {trusted && chat && <Dock id={k} computer={computer} session={session} info={info} items={items} online={online} connected={connected} onSent={sent} />}
     </div>
   )
 }
@@ -344,10 +354,11 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
   const [added, setAdded] = useState('')
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState('')
+  const [removeError, setRemoveError] = useState('')
   /** Forgets a computer on the server: what it stored here is deleted, and Pitwall there has to be linked again. */
   const removeComputer = async (id: string): Promise<void> => {
-    setError('')
-    try { await call('/api/computers/remove', { computer: id }) } catch (e) { setError(errorText(e)) }
+    setRemoveError('')
+    try { await call('/api/computers/remove', { computer: id }) } catch (e) { setRemoveError(errorText(e)) }
     setRemoving('')
   }
   const addPasskey = async (): Promise<void> => {
@@ -365,8 +376,8 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
   return (
     <div className="page">
       <header className="chat-head">
-        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); go('/') }}><BackIcon /></a>}
-        <div className="chat-title"><h2>This device</h2></div>
+        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); goHome() }}><BackIcon /></a>}
+        <div className="chat-title"><h2>Settings</h2></div>
       </header>
       <div className="page-scroll">
         <section className="block">
@@ -379,24 +390,37 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
               {trustedBy[c.id] ? <span className="status tone-unread">Trusted</span>
                 : c.online ? <button onClick={() => void askTrust(c.id)}>Trust this device</button>
                   : <span className="status tone-read">Remote is off there</span>}
-              {removing === c.id ? (
-                <span className="line confirm">
-                  <button className="danger" onClick={() => void removeComputer(c.id)}>Remove {c.name}</button>
-                  <button onClick={() => setRemoving('')}>Keep</button>
-                </span>
-              ) : <button className="link" aria-label={`Remove ${c.name}`} onClick={() => setRemoving(c.id)}>Remove…</button>}
             </div>
           ))}
           {deviceId && <p className="muted small">This device's id: {deviceId}. To remove it, use Settings, Remote in Pitwall on the computer.</p>}
         </section>
         <HomeScreenTip />
         <Notifications />
+        {computers.length > 0 && (
+          <section className="block">
+            <h3>Computers</h3>
+            <p className="muted">Removing a computer deletes it and its saved chats from the server, for every device. Pitwall there has to be linked again.</p>
+            {computers.map((c) => (
+              <div key={c.id} className="line">
+                <span className="line-main">{c.name}</span>
+                {removing === c.id ? (
+                  <>
+                    <button className="danger" onClick={() => void removeComputer(c.id)}>Delete {c.name}</button>
+                    <button onClick={() => setRemoving('')}>Keep</button>
+                  </>
+                ) : <button aria-label={`Remove ${c.name}`} onClick={() => setRemoving(c.id)}>Remove…</button>}
+              </div>
+            ))}
+            {removeError && <p className="error" role="alert">{removeError}</p>}
+          </section>
+        )}
         <section className="block">
           <h3>Sign-in</h3>
           <p className="muted">A passkey kept in iCloud Keychain or a password manager works on all your devices. Add another one for a device that can't use it.</p>
           <div className="line">
             <button onClick={() => void addPasskey()}>Add a passkey on this device</button>
             <button onClick={() => void signOut()}>Sign out</button>
+            <button onClick={() => void signOut(true)}>Sign out everywhere</button>
           </div>
           {added && <p className="ok">{added}</p>}
           {error && <p className="error" role="alert">{error}</p>}
@@ -405,6 +429,30 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
           <h3>How this stays private</h3>
           <p className="muted">Chats are sealed on your computer with a key that only devices you approved there hold. The server stores and passes on text it can't read.</p>
         </section>
+      </div>
+    </div>
+  )
+}
+
+const GearIcon = (): React.JSX.Element => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1" />
+  </svg>
+)
+
+/** Once, on the list: notifications exist and are off. Hidden for good when dismissed. */
+function NotifyPrompt(): React.JSX.Element | null {
+  const { state, busy } = usePush()
+  const trusted = useRemote((s) => Object.keys(s.trustedBy).length > 0)
+  const [hidden, setHidden] = useState(() => localStorage.getItem('pitwall-remote-notify-asked') === '1')
+  if (state !== 'off' || !trusted || hidden) return null
+  const hide = (): void => { localStorage.setItem('pitwall-remote-notify-asked', '1'); setHidden(true) }
+  return (
+    <div className="notice">
+      <p>Hear on this device when a session needs you?</p>
+      <div className="notice-actions">
+        <button className="primary" disabled={busy} onClick={() => { void enablePush().then(hide) }}>Turn on notifications</button>
+        <button onClick={hide}>Not now</button>
       </div>
     </div>
   )
@@ -451,7 +499,7 @@ function NewSession({ computer, wide }: { computer: string; wide: boolean }): Re
   return (
     <div className="page">
       <header className="chat-head">
-        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); go('/') }}><BackIcon /></a>}
+        {!wide && <a href="/" className="icon-button plain" aria-label="All sessions" onClick={(e) => { e.preventDefault(); goHome() }}><BackIcon /></a>}
         <div className="chat-title"><h2>New session</h2><span className="session-meta">on {name}</span></div>
       </header>
       <div className="page-scroll">
@@ -570,13 +618,22 @@ function TrustDialog(): React.JSX.Element | null {
           <>
             <h1>Check the code</h1>
             <p>Pitwall on <strong>{name}</strong> is now showing a code. If it is the same as this one, approve there.</p>
-            <div className="code" aria-label={`Code ${trust.code?.split('').join(' ')}`}>{trust.code?.slice(0, 3)} {trust.code?.slice(3)}</div>
+            <div className="code" role="img" aria-label={`Code ${trust.code?.split('').join(' ')}`}>{trust.code?.slice(0, 3)} {trust.code?.slice(3)}</div>
             <p className="muted">If the codes differ, refuse: something between this device and your computer is not right.</p>
+          </>
+        )}
+        {trust.step === 'confirm' && (
+          <>
+            <h1>Did you approve it there?</h1>
+            <div className="code" role="img" aria-label={`Code ${trust.code?.split('').join(' ')}`}>{trust.code?.slice(0, 3)} {trust.code?.slice(3)}</div>
+            <p>Continue only if Pitwall on <strong>{name}</strong> showed this same code and you chose to trust it there.</p>
+            {trust.changed && <p className="error" role="alert">This device knew {name} under a different key before. That is expected only if you unlinked and linked it again.</p>}
+            <button className="primary" autoFocus onClick={() => void confirmTrust()}>Yes, I approved it there</button>
           </>
         )}
         {trust.step === 'done' && <><h1>Trusted</h1><p>{name} now shares its sessions with this device.</p></>}
         {trust.step === 'failed' && <><h1>Not trusted</h1><p className="error">{trust.error ?? 'It did not work.'}</p></>}
-        <button className={trust.step === 'done' ? 'primary' : ''} onClick={closeTrust}>{trust.step === 'done' ? 'Done' : trust.step === 'failed' ? 'Close' : 'Cancel'}</button>
+        <button className={trust.step === 'done' ? 'primary' : ''} onClick={closeTrust}>{trust.step === 'done' ? 'Done' : trust.step === 'failed' ? 'Close' : trust.step === 'confirm' ? "No, I didn't" : 'Cancel'}</button>
       </div>
     </div>
   )

@@ -19,7 +19,10 @@ export interface Chat {
 }
 export interface TrustFlow {
   computer: string
-  step: 'asking' | 'code' | 'done' | 'failed'
+  /** `confirm`: the computer's answer is in; the person says here that they approved it there, and only then is it kept. */
+  step: 'asking' | 'code' | 'confirm' | 'done' | 'failed'
+  /** This device knew that computer under another key before: say so. */
+  changed?: boolean
   code?: string
   error?: string
 }
@@ -55,7 +58,7 @@ let nonce = ''
 let retry = 0
 let nextReq = 1
 const waiting = new Map<number, (m: Extract<ServerToBrowser, { t: 'messages' }> | null) => void>()
-let trustSecret: { computer: string; card: DeviceCard; nonce: string; computerPublic?: string } | null = null
+let trustSecret: { computer: string; card: DeviceCard; nonce: string; computerPublic?: string; grant?: KeyGrant } | null = null
 
 const send = (m: BrowserToServer): void => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)) }
 export const sendToServer = send
@@ -72,8 +75,9 @@ export async function start(): Promise<void> {
   }
 }
 
-export async function signOut(): Promise<void> {
-  await call('/api/logout', {}).catch(() => undefined)
+/** Signs this browser out; `everywhere`: every browser that is signed in (a lost device's login stops working). */
+export async function signOut(everywhere = false): Promise<void> {
+  await call('/api/logout', { everywhere }).catch(() => undefined)
   ws?.close()
   location.assign('/')
 }
@@ -156,7 +160,8 @@ async function openMessages(computer: string, session: string, items: SealedMess
   const out = await Promise.all(items.map(async (m): Promise<ChatItem | null> => {
     try {
       const v = JSON.parse(await unseal(key, messageContext(computer, session, m.seq), m.sealed)) as RemoteMessage
-      return { seq: m.seq, at: m.at, role: v.role, text: String(v.text ?? ''), cut: v.cut, question: v.question }
+      // The time is the one sealed with the message; the server's copy only orders its storage.
+      return { seq: m.seq, at: Number(v.at) || m.at, role: v.role, text: String(v.text ?? ''), cut: v.cut, question: v.question }
     } catch {
       return null // sealed with a key this device no longer has
     }
@@ -322,7 +327,7 @@ async function onCommandDone(computer: string, msg: Extract<ComputerToDevice, { 
   try {
     const r = JSON.parse(await unseal(key!, resultContext(computer, device!.id, msg.id), msg.sealed)) as RemoteResult
     waiting.done({
-      ok: r.ok === true, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined,
+      ok: r.ok === true, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined, seen: typeof r.seen === 'string' ? r.seen : undefined,
       session: typeof r.session === 'string' ? r.session : undefined, codex: r.codex === true,
       folders: Array.isArray(r.folders) ? r.folders.filter((f) => f && typeof f.id === 'string').map((f) => ({ id: f.id, project: String(f.project ?? ''), name: String(f.name ?? '') })) : undefined
     })
@@ -352,7 +357,7 @@ export async function askTrust(computer: string): Promise<void> {
 
 export function closeTrust(): void {
   const t = get().trust
-  if (t && (t.step === 'asking' || t.step === 'code')) send({ t: 'to-computer', computer: t.computer, msg: { t: 'trust-cancel' } })
+  if (t && (t.step === 'asking' || t.step === 'code' || t.step === 'confirm')) send({ t: 'to-computer', computer: t.computer, msg: { t: 'trust-cancel' } })
   trustSecret = null
   set({ trust: null })
 }
@@ -367,12 +372,24 @@ async function onTrustMessage(computer: string, msg: Exclude<ComputerToDevice, {
     set({ trust: { computer, step: 'code', code } })
     send({ t: 'to-computer', computer, msg: { t: 'trust-reveal', card: t.card, nonce: t.nonce } })
   } else if (msg.t === 'trust-done') {
-    if (!t.computerPublic) return
-    trustSecret = null
-    if (!msg.ok) { set({ trust: { computer, step: 'failed', error: msg.reason } }); return }
-    device = { ...device, pins: { ...device.pins, [computer]: t.computerPublic } }
-    await saveDevice(device)
-    const ok = await accept(computer, msg.grant)
-    set({ trust: ok ? { computer, step: 'done' } : { computer, step: 'failed', error: "The computer's answer could not be checked." } })
+    if (!t.computerPublic || t.grant) return
+    if (!msg.ok) { trustSecret = null; set({ trust: { computer, step: 'failed', error: msg.reason } }); return }
+    // "Approved" arrives through the server, which could say so by itself. The key is kept only once the person
+    // says here that they approved this code on the computer (confirmTrust).
+    t.grant = msg.grant
+    const before = device.pins[computer]
+    set((s) => ({ trust: { computer, step: 'confirm', code: s.trust?.code, changed: !!before && before !== t.computerPublic } }))
   }
+}
+
+/** The person says they approved the code in Pitwall on the computer: its key is kept from now on. */
+export async function confirmTrust(): Promise<void> {
+  const t = trustSecret
+  if (!t?.computerPublic || !t.grant || !device) return
+  trustSecret = null
+  const computer = t.computer
+  device = { ...device, pins: { ...device.pins, [computer]: t.computerPublic } }
+  await saveDevice(device)
+  const ok = await accept(computer, t.grant)
+  set({ trust: ok ? { computer, step: 'done' } : { computer, step: 'failed', error: "The computer's answer could not be checked." } })
 }

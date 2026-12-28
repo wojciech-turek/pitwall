@@ -24,6 +24,9 @@ export interface RemoteView {
   /** Which sessions are shared: all of them, or only the ones in `picked`. */
   share: 'all' | 'picked'
   picked: string[]
+  /** Trusted devices may write to sessions (send, answer, press keys, stop), and start sessions. */
+  allowWrite: boolean
+  allowStart: boolean
   /** What trusted devices did on this computer, newest first. */
   activity: RemoteActivity[]
   /** A device is asking to be trusted: show its code and ask. */

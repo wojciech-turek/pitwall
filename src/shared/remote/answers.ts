@@ -1,4 +1,4 @@
-import type { QuestionAnswer, RemoteQuestion } from './protocol'
+import { stripControl, type QuestionAnswer, type RemoteQuestion } from './protocol'
 
 /** One thing to do in the terminal: press keys (tmux names), or type text as it is. */
 export type KeyStep = { keys: string[] } | { text: string }
@@ -21,7 +21,7 @@ export function questionKeys(q: RemoteQuestion, answers: QuestionAnswer[]): KeyS
   q.questions.forEach((one, i) => {
     const a = answers[i]
     const n = one.options.length
-    const other = a.other?.replace(/\s+/g, ' ').trim()
+    const other = stripControl(a.other ?? '').replace(/\s+/g, ' ').trim().slice(0, 500) || undefined
     const picks = [...new Set(a.picks)].sort((x, y) => x - y)
     if (n < 1 || n > 8 || picks.some((p) => !Number.isInteger(p) || p < 0 || p >= n)) throw new Error('That is not one of the choices.')
     if (one.multi) {

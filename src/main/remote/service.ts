@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
@@ -7,7 +8,7 @@ import {
 import { questionKeys, type KeyStep } from '@shared/remote/answers'
 import {
   commandContext, commandFields, COMMAND_TTL_MS, computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, notifyContext, REMOTE_KEYS,
-  resultContext, SEND_MAX, sessionContext,
+  resultContext, SEND_MAX, sessionContext, stripControl, TYPE_MAX,
   type ComputerToDevice, type ComputerToServer, type DeviceToComputer, type KeyGrant, type LinkPoll, type LinkStarted,
   type RemoteCommand, type RemoteMessage, type RemoteNotice, type RemoteResult, type RemoteSession, type SealedMessage, type ServerToComputer
 } from '@shared/remote/protocol'
@@ -47,6 +48,8 @@ export interface RemoteDeps {
     /** Starts a session in that folder; resolves to its id. Never in bypass mode: that is chosen at the computer. */
     start?(folderId: string, title: string, prompt: string | undefined, agent: 'claude' | 'codex' | undefined): Promise<string>
     codexAvailable?(): Promise<boolean>
+    /** Interrupts the session's agent; refuses unless it is working. */
+    stop?(sessionId: string): Promise<void>
   }
   /** The person is at this computer now (keyboard or mouse used in the last minute): their phone is left in peace. */
   atComputer?: () => boolean
@@ -77,6 +80,9 @@ interface RemoteFile {
   /** Which sessions are shared: all (also absent), or only the ones in `picked`. */
   share?: 'all' | 'picked'
   picked?: string[]
+  /** What trusted devices may do besides reading (absent: allowed). */
+  allowWrite?: boolean
+  allowStart?: boolean
   /** What trusted devices did here, newest last. */
   activity?: RemoteActivity[]
 }
@@ -86,6 +92,9 @@ const BATCH_BYTES = 300 * 1024
 const BATCH_ITEMS = 50
 const TRUST_WAIT_MS = 3 * 60_000
 const LABEL_MAX = 60
+const HELLO_MAX = 10
+/** Sessions a device may start in ten minutes. */
+const STARTS_MAX = 6
 const ACTIVITY_KEPT = 50
 const SCREEN_LINES = 60
 
@@ -127,7 +136,11 @@ export class RemoteService {
   private connection: RemoteView['connection'] = 'off'
   private error: string | undefined
   private linking: (RemoteView['linking'] & { link: string; secret: string; cancelled?: boolean }) | null = null
-  private trust: { conn: string; commit: string; nonce: string; card?: DeviceCard; code?: string; timer: NodeJS.Timeout } | null = null
+  private trust: { conn: string; commit: string; nonce: string; id?: string; card?: DeviceCard; code?: string; timer: NodeJS.Timeout } | null = null
+  /** Trust requests since Remote was turned on or a device was last approved. Each is one guess at the code for a server in the middle, so they are few. */
+  private hellos = 0
+  private startedAt = 0
+  private starts: number[] = []
   private listeners = new Set<(v: RemoteView) => void>()
   private retry = 0
   private retryTimer: NodeJS.Timeout | null = null
@@ -158,6 +171,7 @@ export class RemoteService {
   // ---- State ----
 
   async start(): Promise<void> {
+    this.startedAt = this.now()
     try {
       const raw = JSON.parse(await readFile(this.d.file, 'utf8')) as Partial<RemoteFile>
       this.state = { ...structuredClone(EMPTY), ...raw, devices: raw.devices ?? [], uploads: raw.uploads ?? {} }
@@ -217,9 +231,9 @@ export class RemoteService {
       on: s.on, onUntil: s.onUntil, autoOff: s.autoOff, deleteOnOff: s.deleteOnOff,
       connection: this.connection, error: this.error,
       devices: s.devices.map((d) => ({ id: d.id, label: d.label, addedAt: d.addedAt, expiresAt: d.expiresAt })),
-      share: s.share ?? 'all', picked: [...(s.picked ?? [])],
+      share: s.share ?? 'all', picked: [...(s.picked ?? [])], allowWrite: s.allowWrite !== false, allowStart: s.allowStart !== false,
       activity: [...(s.activity ?? [])].reverse(),
-      trustRequest: this.trust?.card && this.trust.code ? { id: this.trust.conn, label: this.trust.card.label, code: this.trust.code } : null
+      trustRequest: this.trust?.card && this.trust.code && this.trust.id ? { id: this.trust.id, label: this.trust.card.label, code: this.trust.code } : null
     }
   }
 
@@ -329,6 +343,7 @@ export class RemoteService {
     const ms = AUTO_OFF_MS[this.state.autoOff]
     this.state.on = true
     this.state.onUntil = ms === null ? null : this.now() + ms
+    this.hellos = 0
     this.error = undefined
     await this.save()
     this.armOffTimer()
@@ -455,7 +470,8 @@ export class RemoteService {
         if (this.unlinking) { this.send({ t: 'unlink' }); return }
         const wiped = !!this.state.pendingWipe
         if (wiped) this.wipeNow()
-        if (!this.state.on) { this.closeSocket(); this.connection = 'off'; this.changed(); return }
+        // Also on a connection made only to delete: the server must learn at once whom this computer still trusts.
+        if (!this.state.on) { await this.publishGrants(); this.closeSocket(); this.connection = 'off'; this.changed(); return }
         this.connection = 'online'
         this.changed()
         const stored = wiped ? {} : m.stored
@@ -621,13 +637,15 @@ export class RemoteService {
       return ok
     }
     for (const m of messages) {
+      // The key was replaced meanwhile (a device was removed): what is left is uploaded again with the new one.
+      if (this.contentKey !== key) return
       const sealed = await seal(key, messageContext(c.id, sessionId, seq), JSON.stringify(m))
       batch.push({ seq, at: m.at || this.now(), sealed })
       seq++
       bytes += sealed.length
       if ((bytes > BATCH_BYTES || batch.length >= BATCH_ITEMS) && !flush()) return
     }
-    if (!flush()) return // the connection went: the next one starts this session again
+    if (this.contentKey !== key || !flush()) return // the key or the connection went: this session is started again
     this.state.uploads[sessionId] = { ...read.mark, seq }
     void this.save()
   }
@@ -662,9 +680,16 @@ export class RemoteService {
     if (!c || !this.state.on || !msg || typeof msg !== 'object') return
     if (msg.t === 'trust-hello') {
       if (typeof msg.commit !== 'string' || msg.commit.length > 100) return
-      // One request at a time; the person is already looking at a code for the first.
-      if (this.trust?.card && this.trust.conn !== conn) {
+      // One request at a time. Once a code is on the screen nothing may take that request's place, from the same
+      // connection either: the person would approve a code they had compared for another device.
+      if (this.trust?.card) {
         this.toDevice(conn, { t: 'trust-done', ok: false, reason: 'Another device is being approved on that computer. Try again in a moment.' })
+        return
+      }
+      if (++this.hellos > HELLO_MAX) {
+        this.error = 'Devices asked to be trusted too many times. Turn Remote off and on again to allow more requests.'
+        this.toDevice(conn, { t: 'trust-done', ok: false, reason: 'That computer has had too many trust requests. Turn Remote off and on there, then try again.' })
+        this.changed()
         return
       }
       if (this.trust) clearTimeout(this.trust.timer)
@@ -683,6 +708,7 @@ export class RemoteService {
       t.card = { signPublic: card.signPublic, agreementPublic: card.agreementPublic, label: card.label.replace(/[^\x20-\x7e·]/g, '').trim().slice(0, LABEL_MAX) || 'A device' }
       // The promise was made over the card as sent; the code is worked out over the same one.
       t.code = await trustCode(c.publicKey, card, t.nonce, msg.nonce)
+      t.id = b64(randomBytes(12))
       this.changed()
     } else if (msg.t === 'trust-cancel') {
       if (this.trust?.conn === conn) this.dropTrustRequest()
@@ -709,6 +735,8 @@ export class RemoteService {
     if (!(await verify(device.signPublic, commandFields(c.id, device.id, msg.id, msg.at, msg.sealed), msg.signature))) return refuse('The request could not be checked.')
     const now = this.now()
     if (Math.abs(now - msg.at) > COMMAND_TTL_MS) return refuse("The request was too old. Check that your phone's clock is right.")
+    // What was run before a restart is not remembered: nothing made before this start is run (it may be a repeat).
+    if (msg.at < this.startedAt) return refuse('Pitwall on that computer has just started. Try again.')
     for (const [id, until] of this.seen) if (until < now) this.seen.delete(id)
     if (this.seen.has(msg.id)) return
     this.seen.set(msg.id, now + 2 * COMMAND_TTL_MS)
@@ -741,7 +769,10 @@ export class RemoteService {
       if (!title || title.length > 200) throw new Error('Give the session a title (up to 200 characters).')
       if (prompt && prompt.length > SEND_MAX) throw new Error('That message is too long.')
       if (!this.d.snapshot().subProjects.some((sp) => sp.id === cmd.folder)) throw new Error('That folder is no longer there.')
-      if (!actions.start) throw new Error('This computer can not start sessions from here.')
+      if (!actions.start || this.state.allowStart === false) throw new Error('Starting sessions from a device is turned off on that computer.')
+      const recent = this.starts.filter((t) => t > this.now() - 600_000)
+      if (recent.length >= STARTS_MAX) throw new Error('Too many sessions were started from devices. Wait a few minutes.')
+      this.starts = [...recent, this.now()]
       const id = await actions.start(cmd.folder, title, prompt, cmd.agent === 'codex' ? 'codex' : cmd.agent === 'claude' ? 'claude' : undefined)
       // What was started from a device is shared with it, also when only picked sessions are.
       if (this.state.share === 'picked') this.state.picked = [...new Set([...(this.state.picked ?? []), id])]
@@ -752,7 +783,26 @@ export class RemoteService {
     if (typeof cmd.session !== 'string') throw new Error('This computer can not do that.')
     const s = this.shared().find((x) => x.id === cmd.session)
     if (!s) throw new Error('That session is no longer there.')
-    const screen = async (): Promise<string> => (await actions.screen(s.id)).replace(/\s+$/, '').split('\n').slice(-SCREEN_LINES).join('\n')
+    const waiting = (): SessionView => {
+      const now = this.shared().find((x) => x.id === s.id)
+      if (now?.status !== 'needs_you') throw new Error(`${s.title} isn't waiting for an answer.`)
+      return now
+    }
+    /** The prompt on the terminal, and its mark: keys are pressed only for the screen the person read. */
+    const screen = async (): Promise<{ screen: string; seen: string }> => {
+      const text = (await actions.screen(s.id)).replace(/[ \t]+$/gm, '').replace(/\s+$/, '').split('\n').slice(-SCREEN_LINES).join('\n')
+      return { screen: text, seen: createHash('sha256').update(text).digest('base64').slice(0, 16) }
+    }
+    const sameScreen = async (seen: unknown): Promise<RemoteResult | null> => {
+      const now = await screen()
+      return now.seen === seen ? null : { ok: false, error: 'The terminal shows something else now. Read it, then answer.', ...now }
+    }
+    if (cmd.kind === 'screen') {
+      // Only a prompt is shown: at other times the terminal holds tool output the chat leaves out on purpose.
+      waiting()
+      return { ok: true, ...(await screen()) }
+    }
+    if (this.state.allowWrite === false) throw new Error('Writing to sessions from a device is turned off on that computer.')
     switch (cmd.kind) {
       case 'send': {
         const text = typeof cmd.text === 'string' ? cmd.text.trim() : ''
@@ -764,22 +814,48 @@ export class RemoteService {
         return { ok: true }
       }
       case 'answer':
+        if (waiting().needsInput !== 'question') throw new Error(`${s.title} isn't asking a question now.`)
         await actions.press(s.id, questionKeys(cmd.question, cmd.answers))
         this.note(device, `Answered a question in ${s.title}`)
         return { ok: true }
-      case 'screen':
-        return { ok: true, screen: await screen() }
       case 'keys': {
         const keys = Array.isArray(cmd.keys) ? cmd.keys : []
-        if (!keys.length || keys.length > 12 || !keys.every((k) => (REMOTE_KEYS as readonly string[]).includes(k))) throw new Error('Those keys can not be pressed from here.')
+        if (!keys.length || keys.length > 3 || !keys.every((k) => (REMOTE_KEYS as readonly string[]).includes(k))) throw new Error('Those keys can not be pressed from here.')
+        waiting()
+        const changed = await sameScreen(cmd.seen)
+        if (changed) return changed
         await actions.press(s.id, [{ keys }])
         this.note(device, `Pressed ${keys.join(' ')} in ${s.title}`)
         await new Promise((done) => setTimeout(done, 400))
-        return { ok: true, screen: await screen() }
+        return { ok: true, ...(await screen()) }
       }
+      case 'type': {
+        const text = typeof cmd.text === 'string' ? stripControl(cmd.text).trim() : ''
+        if (!text || text.length > TYPE_MAX) throw new Error(text ? 'That is too long.' : 'There is nothing to type.')
+        waiting()
+        const changed = await sameScreen(cmd.seen)
+        if (changed) return changed
+        await actions.press(s.id, [{ text }, { keys: ['Enter'] }])
+        this.note(device, `Typed a reply in ${s.title}`)
+        await new Promise((done) => setTimeout(done, 400))
+        return { ok: true, ...(await screen()) }
+      }
+      case 'stop':
+        if (!actions.stop) throw new Error('This computer can not do that.')
+        await actions.stop(s.id)
+        this.note(device, `Stopped ${s.title}`)
+        return { ok: true }
       default:
         throw new Error('This computer can not do that yet. Update Pitwall on it.')
     }
+  }
+
+  /** What trusted devices may do besides reading: write to sessions (and answer, press, stop), and start sessions. */
+  async setAllow(what: 'write' | 'start', on: boolean): Promise<void> {
+    if (what === 'write') this.state.allowWrite = on
+    else this.state.allowStart = on
+    await this.save()
+    this.changed()
   }
 
   /** Records what a device did, for the person to see in Pitwall. */
@@ -792,10 +868,12 @@ export class RemoteService {
   /** The person at this computer compared the codes and approved the device, or refused it. */
   async answerTrust(requestId: string, approve: boolean, days?: number): Promise<void> {
     const t = this.trust
-    if (!t || t.conn !== requestId || !t.card) return
+    // The answer is for the request the person saw: its id is made when its code is shown.
+    if (!t || !t.id || t.id !== requestId || !t.card) return
     if (!approve) return this.dropTrustRequest('It was refused on the computer.')
     clearTimeout(t.timer)
     this.trust = null
+    this.hellos = 0
     const id = await deviceIdOf(t.card.signPublic, t.card.agreementPublic)
     const device: TrustedDevice = { id, signPublic: t.card.signPublic, agreementPublic: t.card.agreementPublic, label: t.card.label, addedAt: this.now(), ...(days ? { expiresAt: this.now() + days * 86_400_000 } : {}) }
     this.state.devices = [...this.state.devices.filter((d) => d.id !== id), device]
@@ -824,6 +902,10 @@ export class RemoteService {
       await this.publishGrants()
       await this.flushSessions()
       for (const s of this.shared()) this.queueUpload(s.id, -1)
+    } else {
+      // Remote is off, or the connection is down: connect for this (pendingWipe says why), so the server stops
+      // serving the removed device now and not when Remote is next turned on.
+      this.connect()
     }
     this.changed()
   }

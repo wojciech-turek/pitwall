@@ -1,6 +1,7 @@
 {
   "name": "Pitwall Remote",
   "short_name": "Pitwall",
+  "id": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#171615",

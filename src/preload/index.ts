@@ -116,6 +116,7 @@ const api: PitwallApi = {
   remoteAnswerTrust: (requestId, approve, days) => ipcRenderer.invoke(IPC.remoteAnswerTrust, requestId, approve, days),
   remoteSetShare: (mode) => ipcRenderer.invoke(IPC.remoteSetShare, mode),
   remoteSetPicked: (sessionId, on) => ipcRenderer.invoke(IPC.remoteSetPicked, sessionId, on),
+  remoteSetAllow: (what, on) => ipcRenderer.invoke(IPC.remoteSetAllow, what, on),
   remoteRemoveDevice: (id) => ipcRenderer.invoke(IPC.remoteRemoveDevice, id),
   pathForFile: (file) => {
     try {

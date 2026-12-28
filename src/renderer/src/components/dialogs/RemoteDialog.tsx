@@ -92,6 +92,18 @@ export default function RemoteDialog(): React.JSX.Element | null {
               </label>
             </div>
             <div className="settings-updates">
+              <strong className="remote-heading">Trusted devices may</strong>
+              <label className="check-row">
+                <input type="checkbox" data-testid="remote-allow-write" checked={v.allowWrite} onChange={(e) => { void run(() => window.pitwall.remoteSetAllow('write', e.target.checked)) }} />
+                Write to sessions: send messages, answer prompts, stop an agent
+              </label>
+              <label className="check-row">
+                <input type="checkbox" data-testid="remote-allow-start" checked={v.allowStart} onChange={(e) => { void run(() => window.pitwall.remoteSetAllow('start', e.target.checked)) }} />
+                Start new sessions
+              </label>
+              <p className="settings-note plain">Reading is always allowed. Whoever can write to an agent can have it run commands on this computer.</p>
+            </div>
+            <div className="settings-updates">
               <label className="remote-inline">
                 <strong className="remote-heading">Share</strong>
                 <select data-testid="remote-share" value={v.share} disabled={busy} onChange={(e) => { void run(() => window.pitwall.remoteSetShare(e.target.value === 'picked' ? 'picked' : 'all')) }}>
@@ -127,7 +139,7 @@ export default function RemoteDialog(): React.JSX.Element | null {
             </div>
             {v.activity.length > 0 && (
               <div className="settings-updates">
-                <strong className="remote-heading">What they did here</strong>
+                <strong className="remote-heading">Activity from your devices</strong>
                 <div className="remote-activity" data-testid="remote-activity">
                   {v.activity.slice(0, 20).map((a, i) => (
                     <div key={`${a.at}-${i}`} className="remote-device">
@@ -172,12 +184,12 @@ export function TrustDeviceDialog(): React.JSX.Element | null {
         <div className="remote-code big" data-testid="trust-code">{req.code.slice(0, 3)} {req.code.slice(3)}</div>
         <p className="muted-text help">
           Trust it only if you started this yourself just now and the device shows the same code. If the codes differ, or you
-          didn't ask for this, refuse.
+          didn't ask for this, refuse. Thirty days is for a device that isn't yours to keep: it is removed by itself.
         </p>
         <div className="dialog-actions">
           <button type="button" className="btn" data-autofocus data-testid="trust-refuse" onClick={() => answer(false)}>Refuse</button>
-          <button type="button" className="btn" data-testid="trust-approve-30" title="For a device that isn't yours to keep: it is removed by itself after 30 days" onClick={() => answer(true, 30)}>Trust for 30 days</button>
-          <button type="button" className="btn primary" data-testid="trust-approve" onClick={() => answer(true)}>The codes match: trust it</button>
+          <button type="button" className="btn" data-testid="trust-approve-30" onClick={() => answer(true, 30)}>Trust for 30 days</button>
+          <button type="button" className="btn primary" data-testid="trust-approve" onClick={() => answer(true)}>Trust until I remove it</button>
         </div>
       </div>
     </Dialog>

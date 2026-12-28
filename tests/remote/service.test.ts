@@ -294,9 +294,10 @@ describe('remote service', () => {
       actions: {
         send: async (id, text) => { if (id === 's_2') throw new Error('Second is busy (working); wait for it first.'); calls.push(['send', id, text]) },
         press: async (id, steps) => { calls.push(['press', id, steps]) },
-        screen: async () => `${'old line\n'.repeat(100)}Allow this command?\n 1. Yes\n 2. No\n\n\n`
+        screen: async () => prompt
       }
     })
+    let prompt = `${'old line\n'.repeat(100)}Allow this command?\n 1. Yes   \n 2. No\n\n\n`
     await s.start()
     const computer = await linkAndTurnOn(s)
     const device = await TestDevice.create(base)
@@ -309,23 +310,44 @@ describe('remote service', () => {
     expect(await device.command(computer, { kind: 'send', session: 's_1', text: '   ' })).toMatchObject({ ok: false })
     expect(await device.command(computer, { kind: 'send', session: 'gone', text: 'hi' })).toEqual({ ok: false, error: 'That session is no longer there.' })
 
+    // Nothing is answered, pressed or shown unless the session is waiting for the person.
     const question = { id: 'toolu_1', questions: [{ question: 'Which pet?', options: [{ label: 'Cat' }, { label: 'Dog' }] }] }
+    expect(await device.command(computer, { kind: 'answer', session: 's_1', question, answers: [{ picks: [1] }] })).toEqual({ ok: false, error: "Fix login isn't waiting for an answer." })
+    expect(await device.command(computer, { kind: 'screen', session: 's_1' })).toEqual({ ok: false, error: "Fix login isn't waiting for an answer." })
+    setSnapshot([session('s_1', 'Fix login', { status: 'needs_you', needsInput: 'question' }), session('s_2', 'Second')])
     expect(await device.command(computer, { kind: 'answer', session: 's_1', question, answers: [{ picks: [1] }] })).toEqual({ ok: true })
     expect(calls.at(-1)).toEqual(['press', 's_1', [{ keys: ['2'] }]])
     expect(await device.command(computer, { kind: 'answer', session: 's_1', question, answers: [{ picks: [5] }] })).toEqual({ ok: false, error: 'That is not one of the choices.' })
+    // A permission prompt is not a question: it is answered at the terminal.
+    setSnapshot([session('s_1', 'Fix login', { status: 'needs_you', needsInput: 'permission' }), session('s_2', 'Second')])
+    expect(await device.command(computer, { kind: 'answer', session: 's_1', question, answers: [{ picks: [1] }] })).toMatchObject({ ok: false })
 
-    // The screen is its last lines only; keys are a fixed set.
-    const shown = await device.command(computer, { kind: 'keys', session: 's_1', keys: ['1', 'Enter'] }) as { ok: boolean; screen: string }
+    // The screen is its last lines only, with a mark; keys are pressed only for the screen that was read.
+    const shown = await device.command(computer, { kind: 'screen', session: 's_1' }) as { ok: boolean; screen: string; seen: string }
     expect(shown.ok).toBe(true)
     expect(shown.screen.endsWith('Allow this command?\n 1. Yes\n 2. No')).toBe(true)
     expect(shown.screen.split('\n')).toHaveLength(60)
-    expect(calls.at(-1)).toEqual(['press', 's_1', [{ keys: ['1', 'Enter'] }]])
-    expect(await device.command(computer, { kind: 'keys', session: 's_1', keys: ['C-c' as never] })).toMatchObject({ ok: false })
+    expect(await device.command(computer, { kind: 'keys', session: 's_1', keys: ['1'], seen: shown.seen })).toMatchObject({ ok: true, seen: shown.seen })
+    expect(calls.at(-1)).toEqual(['press', 's_1', [{ keys: ['1'] }]])
+    prompt = 'Delete the whole folder?\n 1. Yes\n 2. No'
+    const stale = await device.command(computer, { kind: 'keys', session: 's_1', keys: ['1'], seen: shown.seen }) as { ok: boolean; error: string; screen: string; seen: string }
+    expect(stale).toMatchObject({ ok: false, error: 'The terminal shows something else now. Read it, then answer.', screen: prompt })
     expect(calls).toHaveLength(3)
+    // A typed reply goes in as text: what would be a key press (Escape, Ctrl-C) is taken out.
+    expect(await device.command(computer, { kind: 'type', session: 's_1', text: ' use \u001b\u0003the staging db ', seen: stale.seen })).toMatchObject({ ok: true })
+    expect(calls.at(-1)).toEqual(['press', 's_1', [{ text: 'use   the staging db' }, { keys: ['Enter'] }]])
+    // Keys are a fixed, short set.
+    expect(await device.command(computer, { kind: 'keys', session: 's_1', keys: ['C-c' as never], seen: stale.seen })).toMatchObject({ ok: false })
+    expect(await device.command(computer, { kind: 'keys', session: 's_1', keys: ['1', '1', '1', '1'], seen: stale.seen })).toMatchObject({ ok: false })
+    expect(calls).toHaveLength(4)
 
-    expect(s.view().activity.map((a) => [a.device, a.text])).toEqual([
-      ['iPhone · Safari', 'Pressed 1 Enter in Fix login'], ['iPhone · Safari', 'Answered a question in Fix login'], ['iPhone · Safari', 'Sent a message to Fix login']
-    ])
+    expect(s.view().activity.map((a) => a.text)).toEqual(['Typed a reply in Fix login', 'Pressed 1 in Fix login', 'Answered a question in Fix login', 'Sent a message to Fix login'])
+
+    // The owner can take writing away from devices altogether; reading goes on.
+    await s.setAllow('write', false)
+    expect(await device.command(computer, { kind: 'send', session: 's_1', text: 'hi' })).toEqual({ ok: false, error: 'Writing to sessions from a device is turned off on that computer.' })
+    expect(await device.command(computer, { kind: 'screen', session: 's_1' })).toMatchObject({ ok: true })
+    expect(calls).toHaveLength(4)
     // The server passed these on without being able to read them.
     expect(JSON.stringify(remote.db.history(computer, 's_1', undefined, 10))).not.toMatch(/add tests/)
   })
@@ -510,5 +532,58 @@ describe('remote service', () => {
     expect(await device.command(computer, { kind: 'start', folder: 'nope', title: 'X' })).toEqual({ ok: false, error: 'That folder is no longer there.' })
     expect(await device.command(computer, { kind: 'start', folder: 'sp_1', title: '  ' })).toMatchObject({ ok: false })
     expect(started).toHaveLength(1)
+  })
+
+  it('once a code is on the screen, no other request can take its place, and requests are few', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    const code = await device.askTrust(computer)
+    const shown = await until('trust request', () => s.view().trustRequest)
+    expect(shown.code).toBe(code)
+    // The same connection asks again (a server in the middle would, to swap in its own device): refused, and what
+    // the person is looking at stays.
+    device.peer.send({ t: 'to-computer', computer, msg: { t: 'trust-hello', commit: 'x'.repeat(43) } })
+    const refused = await until('refusal', () => device.peer.got.find((m) => m.t === 'from-computer' && m.msg.t === 'trust-done'))
+    expect(refused).toMatchObject({ msg: { ok: false } })
+    expect(s.view().trustRequest).toEqual(shown)
+    // An answer for another request does nothing.
+    await s.answerTrust(device.conn, true)
+    await s.answerTrust('made-up', true)
+    expect(s.view().devices).toEqual([])
+    await s.answerTrust(shown.id, false)
+    expect(s.view().trustRequest).toBeNull()
+
+    // Each request is one guess at the code for a server in the middle: after ten, no more until Remote is turned on anew.
+    const guesser = await TestDevice.create(base, 'Guesser')
+    for (let i = 0; i < 9; i++) {
+      guesser.peer.got = []
+      guesser.peer.send({ t: 'to-computer', computer, msg: { t: 'trust-hello', commit: `guess-${i}` } })
+      await until('a reply', () => guesser.peer.got.some((m) => m.t === 'from-computer' && m.msg.t === 'trust-reply'))
+    }
+    guesser.peer.got = []
+    guesser.peer.send({ t: 'to-computer', computer, msg: { t: 'trust-hello', commit: 'one-too-many' } })
+    const stopped = await until('the stop', () => guesser.peer.got.find((m) => m.t === 'from-computer' && m.msg.t === 'trust-done'))
+    expect(JSON.stringify(stopped)).toMatch(/too many trust requests/)
+    expect(s.view().error).toMatch(/too many times/)
+    await s.setOn(true, 'never')
+    expect(s.view().error).toBeUndefined()
+  })
+
+  it('a device removed while Remote is off is told to the server at once', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    await s.setDeleteOnOff(false)
+    await s.setOn(false)
+    await until('off', () => s.view().connection === 'off')
+    expect(remote.db.grants(computer)).toHaveLength(1)
+    await s.removeDevice(device.id)
+    await until('the server to forget the device', () => remote.db.grants(computer).length === 0)
+    await until('its chats gone', () => Object.keys(remote.db.stored(computer)).length === 0)
+    await until('off again', () => s.view().connection === 'off')
   })
 })

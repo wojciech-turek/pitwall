@@ -73,7 +73,8 @@ export async function enablePush(): Promise<void> {
     usePush.setState({ state: 'on', busy: false })
     await sync()
   } catch (e) {
-    usePush.setState({ busy: false, error: e instanceof Error && e.message ? e.message : 'Notifications could not be turned on.' })
+    console.error(e)
+    usePush.setState({ busy: false, error: 'Notifications could not be turned on. Try again in a moment.' })
   }
 }
 

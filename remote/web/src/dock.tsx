@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { SEND_MAX, type QuestionAnswer, type RemoteKey, type RemoteQuestion, type RemoteSession } from '@shared/remote/protocol'
+import { SEND_MAX, TYPE_MAX, type QuestionAnswer, type RemoteKey, type RemoteQuestion, type RemoteSession } from '@shared/remote/protocol'
 import { command, type ChatItem } from './client'
 
 /**
@@ -27,6 +27,15 @@ function Composer({ id, computer, session, info, onSent }: { id: string; compute
   }, [text])
   const working = info.status === 'working' || info.status === 'starting'
   const agent = info.agent === 'codex' ? 'Codex' : 'Claude'
+  const [stopping, setStopping] = useState(false)
+  /** Interrupts the agent, as Escape does at the keyboard. */
+  const stop = async (): Promise<void> => {
+    setStopping(true)
+    setError('')
+    const r = await command(computer, { kind: 'stop', session })
+    setStopping(false)
+    if (!r.ok) setError(r.error ?? 'It could not be stopped.')
+  }
   const send = async (): Promise<void> => {
     const message = text.trim()
     if (!message || busy) return
@@ -42,7 +51,12 @@ function Composer({ id, computer, session, info, onSent }: { id: string; compute
   return (
     <div className="dock">
       {error && <p className="dock-error" role="alert">{error}</p>}
-      {working && <p className="dock-note">{agent} is working. You can send when it is done.</p>}
+      {working && (
+        <div className="dock-row">
+          <p className="dock-note" role="status">{agent} is working. You can send when it is done.</p>
+          {info.status === 'working' && <button className="small" disabled={stopping} onClick={() => void stop()}>{stopping ? 'Stopping…' : 'Stop'}</button>}
+        </div>
+      )}
       <div className="composer">
         <textarea
           ref={box} rows={1} value={text} maxLength={SEND_MAX} placeholder={`Message ${agent}`} aria-label={`Message ${agent}`} enterKeyHint="enter"
@@ -85,13 +99,13 @@ function QuestionCard({ computer, session, question, onTerminal }: { computer: s
     if (r.ok) setSent(true)
     else setError(r.error ?? 'It could not be answered.')
   }
-  if (sent) return <div className="dock"><p className="dock-note">Answered. Waiting for the session to carry on…</p></div>
+  if (sent) return <div className="dock"><p className="dock-note" role="status">Answered. Waiting for the session to carry on…</p><button className="link" onClick={onTerminal}>Show the terminal</button></div>
   return (
     <div className="dock question" role="group" aria-label="A question from the session">
       {many && <p className="question-step">Question {step + 1} of {question.questions.length}{q.header ? ` · ${q.header}` : ''}</p>}
       <p className="question-text">{q.question}</p>
       {q.multi && <p className="dock-note">Pick any that apply.</p>}
-      <div className="options">
+      <div className="options" role={q.multi ? 'group' : 'radiogroup'} aria-label={q.question}>
         {q.options.map((o, i) => {
           const on = a.picks.includes(i)
           return (
@@ -122,53 +136,80 @@ function QuestionCard({ computer, session, question, onTerminal }: { computer: s
   )
 }
 
-const KEYS: [RemoteKey, string, string][] = [
-  ['1', '1', 'Press 1'], ['2', '2', 'Press 2'], ['3', '3', 'Press 3'], ['Up', '↑', 'Up'], ['Down', '↓', 'Down'], ['Enter', 'Enter', 'Enter'], ['Escape', 'Esc', 'Escape']
-]
+/** The numbered choices on a prompt ("❯ 1. Yes", "  2. No, and …"), read from the end of the screen. */
+export function promptChoices(screen: string): { key: RemoteKey; label: string }[] {
+  const found = new Map<string, string>()
+  for (const line of screen.split('\n').slice(-30)) {
+    const m = /^[\s│|]*[❯›>]?\s*([1-9])[.)]\s+(\S.*?)\s*[│|]?\s*$/.exec(line)
+    if (m) found.set(m[1], m[2])
+  }
+  const keys = [...found.keys()].sort()
+  // A prompt's choices count up from 1; anything else is text that happens to start with a number.
+  if (!keys.length || keys.some((k, i) => k !== String(i + 1))) return []
+  return keys.map((k) => ({ key: k as RemoteKey, label: found.get(k)! }))
+}
 
-/** What the session's terminal shows, and the keys that answer a prompt there. */
-const CODEX_KEYS: [RemoteKey, string, string][] = [
-  ['y', 'y', 'Press y'], ['n', 'n', 'Press n'], ['1', '1', 'Press 1'], ['2', '2', 'Press 2'], ['Up', '↑', 'Up'], ['Down', '↓', 'Down'], ['Enter', 'Enter', 'Enter'], ['Escape', 'Esc', 'Escape']
-]
+const MOVE: [RemoteKey, string, string][] = [['Up', '↑', 'Up'], ['Down', '↓', 'Down'], ['Enter', 'Enter', 'Enter'], ['Escape', 'Esc', 'Escape']]
 
+/** What the session's terminal shows, and the ways to answer a prompt there. */
 function TerminalPrompt({ computer, session, why, codex, onQuestion }: { computer: string; session: string; why: string; codex: boolean; onQuestion?: () => void }): React.JSX.Element {
-  const [screen, setScreen] = useState<string | null>(null)
+  const [shown, setShown] = useState<{ screen: string; seen: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [reply, setReply] = useState('')
   const view = useRef<HTMLPreElement>(null)
-  const run = async (keys?: RemoteKey[]): Promise<void> => {
+  const run = async (act?: { keys: RemoteKey[] } | { text: string }): Promise<void> => {
     setBusy(true)
     setError('')
-    const r = await command(computer, keys ? { kind: 'keys', session, keys } : { kind: 'screen', session })
+    const seen = shown?.seen ?? ''
+    const r = await command(computer, !act ? { kind: 'screen', session } : 'keys' in act ? { kind: 'keys', session, keys: act.keys, seen } : { kind: 'type', session, text: act.text, seen })
     setBusy(false)
-    if (r.screen !== undefined) setScreen(r.screen)
+    if (r.screen !== undefined && r.seen) setShown({ screen: r.screen, seen: r.seen })
+    if (r.ok && act && 'text' in act) setReply('')
     if (!r.ok) setError(r.error ?? 'It could not be done.')
   }
   useEffect(() => { void run() }, [computer, session]) // eslint-disable-line react-hooks/exhaustive-deps
-  useLayoutEffect(() => { if (view.current) view.current.scrollTop = view.current.scrollHeight }, [screen])
+  useLayoutEffect(() => { if (view.current) view.current.scrollTop = view.current.scrollHeight }, [shown])
+  const choices = shown ? promptChoices(shown.screen) : []
+  const letters: [RemoteKey, string, string][] = codex && !choices.length ? [['y', 'y', 'Press y'], ['n', 'n', 'Press n']] : []
   return (
     <div className="dock terminal" role="group" aria-label="The session's terminal">
       <div className="terminal-head">
         <p className="question-text">{why}</p>
         <button className="link" disabled={busy} onClick={() => void run()}>Refresh</button>
       </div>
-      <pre ref={view} className="screen" tabIndex={0} aria-label="What the terminal shows">{screen ?? (error ? '' : 'Loading…')}</pre>
+      <pre ref={view} className="screen" tabIndex={0} role="region" aria-label="What the terminal shows">{shown?.screen ?? (error ? '' : 'Loading…')}</pre>
       {error && <p className="dock-error" role="alert">{error}</p>}
+      {choices.length > 0 && (
+        <div className="options">
+          {choices.map((c) => (
+            <button key={c.key} className="option" disabled={busy} onClick={() => void run({ keys: [c.key] })}>
+              <span className="choice-key" aria-hidden="true">{c.key}</span><span className="option-text"><span className="option-label">{c.label}</span></span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="keys">
-        {(codex ? CODEX_KEYS : KEYS).map(([key, label, name]) => <button key={key} className="key" aria-label={name} disabled={busy} onClick={() => void run([key])}>{label}</button>)}
+        {[...letters, ...MOVE].map(([key, label, name]) => <button key={key} className="key" aria-label={name} disabled={busy || !shown} onClick={() => void run({ keys: [key] })}>{label}</button>)}
+      </div>
+      <div className="composer">
+        <input className="other" value={reply} maxLength={TYPE_MAX} placeholder="Type a reply, if it asks for one" aria-label="Type a reply" enterKeyHint="send"
+          onChange={(e) => setReply(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && reply.trim() && !busy) void run({ text: reply }) }} />
+        <button className="send" aria-label="Type it and press Enter" disabled={busy || !shown || !reply.trim()} onClick={() => void run({ text: reply })}><SendIcon /></button>
       </div>
       {onQuestion && <button className="link" onClick={onQuestion}>Show the question as buttons</button>}
     </div>
   )
 }
 
-export function Dock({ id, computer, session, info, items, online, onSent }: {
-  id: string; computer: string; session: string; info: RemoteSession | undefined; items: ChatItem[]; online: boolean; onSent: (text: string) => void
+export function Dock({ id, computer, session, info, items, online, connected, onSent }: {
+  id: string; computer: string; session: string; info: RemoteSession | undefined; items: ChatItem[]; online: boolean; connected: boolean; onSent: (text: string) => void
 }): React.JSX.Element | null {
   const [terminal, setTerminal] = useState(false)
   useEffect(() => setTerminal(false), [id, info?.status])
   if (!info) return null
-  if (!online) return <div className="dock"><p className="dock-note">That computer is offline. This is what it left here.</p></div>
+  if (!connected) return <div className="dock"><p className="dock-note" role="status">Reconnecting…</p></div>
+  if (!online) return <div className="dock"><p className="dock-note">That computer is offline. Showing the chats it saved here.</p></div>
   if (info.status === 'exited') return <div className="dock"><p className="dock-note">This session has ended.</p></div>
   if (info.status === 'needs_you') {
     let question: RemoteQuestion | undefined

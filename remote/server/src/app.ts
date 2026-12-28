@@ -273,7 +273,12 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
     }
     if (path === '/api/logout' && post) {
       const t = cookie(req, LOGIN_COOKIE)
-      if (t) db.removeLogin(sha(t))
+      if (body.everywhere === true) {
+        // Every browser's login, for when a device is lost: they must all sign in with the passkey again.
+        requireLogin(req)
+        db.removeAllLogins()
+        for (const b of browsers.values()) b.ws.close(4401, 'signed out')
+      } else if (t) db.removeLogin(sha(t))
       res.setHeader('Set-Cookie', `${LOGIN_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`)
       return { ok: true }
     }
@@ -420,13 +425,22 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
       isText(x.wrapped.epk, 200) && isText(x.wrapped.iv, 64) && isText(x.wrapped.ct, 200)
   }
 
+  /** Connections that have not yet proved which computer they are: few, and they may say little. */
+  let unproved = 0
   const onComputer = (ws: WebSocket): void => {
+    if (unproved >= 20) { ws.close(4008, 'busy'); return }
+    unproved++
+    let counted = true
+    const proved = (): void => { if (counted) { counted = false; unproved-- } }
+    ws.on('close', proved)
     const nonce = token()
     let id: string | null = null
     toComputer(ws, { t: 'challenge', nonce })
     const authTimer = setTimeout(() => { if (!id) ws.close(4000, 'no auth') }, 10_000)
 
     ws.on('message', (data) => {
+      // Before it has signed in, a connection sends one short message: its signature.
+      if (!id && (data as Buffer).length > 2048) { ws.close(4009, 'too long'); return }
       const m = parse<ComputerToServer>(data)
       if (!m) return
       void (async () => {
@@ -439,6 +453,7 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
             return
           }
           id = c.id
+          proved()
           computers.get(id)?.close(4002, 'replaced') // one connection per computer: the newest
           computers.set(id, ws)
           db.touchComputer(id)

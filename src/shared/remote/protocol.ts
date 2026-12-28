@@ -63,10 +63,17 @@ export type RemoteCommand =
   | { kind: 'send'; session: string; text: string }
   /** Answer the question the session is waiting on. */
   | { kind: 'answer'; session: string; question: RemoteQuestion; answers: QuestionAnswer[] }
-  /** What the session's terminal shows now (to see a prompt the agent is waiting on). */
+  /** What the terminal of a session that is waiting for the person shows now: the prompt to answer. */
   | { kind: 'screen'; session: string }
-  /** Press keys in a session that is waiting for the person. */
-  | { kind: 'keys'; session: string; keys: RemoteKey[] }
+  /**
+   * Press keys in a session that is waiting for the person. `seen` is the mark of the screen the person read
+   * (RemoteResult.seen): if the terminal shows something else by now, nothing is pressed.
+   */
+  | { kind: 'keys'; session: string; keys: RemoteKey[]; seen: string }
+  /** Type a line and press Enter in a session that is waiting for the person (a reply a prompt asks for). */
+  | { kind: 'type'; session: string; text: string; seen: string }
+  /** Interrupt a session's agent while it works (Escape). */
+  | { kind: 'stop'; session: string }
   /** The folders a session can be started in on this computer. */
   | { kind: 'folders' }
   /** Start a session in a folder, on a new branch named after the title, with `prompt` as its first message. */
@@ -74,6 +81,8 @@ export type RemoteCommand =
 /** A command's outcome. `error` is a sentence for the person; `screen` answers `screen` and follows `keys`. */
 export interface RemoteResult {
   ok: boolean; error?: string; screen?: string
+  /** The mark of `screen`, to send back with `keys` or `type`. */
+  seen?: string
   /** Answers `folders`. `codex`: sessions can run Codex there too. */
   folders?: RemoteFolder[]; codex?: boolean
   /** Answers `start`: the new session's id. */
@@ -82,6 +91,10 @@ export interface RemoteResult {
 export interface RemoteFolder { id: string; project: string; name: string }
 /** A message typed on the website is cut here (characters). */
 export const SEND_MAX = 20_000
+/** A line typed into a prompt is cut here (characters). */
+export const TYPE_MAX = 2000
+/** Control characters: never typed into a terminal from a device (Escape and Ctrl-C would be key presses). */
+export const stripControl = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
 
 export const sessionContext = (computer: string, session: string): string[] => ['session', computer, session]
 export const messageContext = (computer: string, session: string, seq: number): string[] => ['message', computer, session, String(seq)]

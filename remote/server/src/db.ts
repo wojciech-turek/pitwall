@@ -84,6 +84,10 @@ export class Db {
     return this.all('SELECT 1 FROM logins WHERE token_hash = ? AND expires_at > ?', tokenHash, Date.now()).length > 0
   }
 
+  removeAllLogins(): void {
+    this.run('DELETE FROM logins')
+  }
+
   removeLogin(tokenHash: string): void {
     this.run('DELETE FROM logins WHERE token_hash = ?', tokenHash)
   }

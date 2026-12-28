@@ -449,7 +449,8 @@ async function bootstrap(): Promise<void> {
         if (!res.ok) throw new Error(res.error)
         return res.sessionId
       },
-      codexAvailable: () => codexAvailable({ exec, paths, env })
+      codexAvailable: () => codexAvailable({ exec, paths, env }),
+      stop: (id) => mgr.interrupt(id)
     },
     atComputer: () => !QUIET && powerMonitor.getSystemIdleTime() < 60,
     openExternal: (url) => { if (!QUIET) void shell.openExternal(url) },

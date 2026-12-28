@@ -298,14 +298,26 @@ export class SessionManager {
     if (!s || s.archivedAt !== undefined) throw new Error('Session not found.')
     if (this.statusOf(id) !== 'needs_you') throw new Error(`${s.title} isn't waiting for an answer.`)
     const name = claudeTmuxName(id)
+    // The prompt may be answered, and another one up, before the last key: each key is pressed only while it waits.
+    const waiting = (): boolean => this.statusOf(id) === 'needs_you'
     for (const step of steps) {
+      if (!waiting()) return
       if ('text' in step) await this.deps.backend.sendKeys(name, [step.text], true)
       else for (const key of step.keys) {
+        if (!waiting()) return
         await this.deps.backend.sendKeys(name, [key])
         await new Promise((done) => setTimeout(done, this.keyGapMs))
       }
       await new Promise((done) => setTimeout(done, this.keyGapMs))
     }
+  }
+
+  /** Interrupts the session's agent (Escape, as at the keyboard). Refuses (throws) unless it is working. */
+  async interrupt(id: string): Promise<void> {
+    const s = this.session(id)
+    if (!s || s.archivedAt !== undefined) throw new Error('Session not found.')
+    if (this.statusOf(id) !== 'working') throw new Error(`${s.title} isn't working now.`)
+    await this.deps.backend.sendKeys(claudeTmuxName(id), ['Escape'])
   }
 
   /** What the session's agent terminal shows now, as text. */

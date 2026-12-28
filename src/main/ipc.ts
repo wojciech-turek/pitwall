@@ -60,7 +60,7 @@ export interface IpcDeps {
   systemStats: Pick<SystemMonitor, 'current' | 'onChange'>
   updates: Pick<UpdateChecker, 'state' | 'checkNow' | 'onChange' | 'hasFeed'>
   pr: Pick<PrPoller, 'feedbackContext'>
-  remote: Pick<RemoteService, 'view' | 'onChange' | 'link' | 'cancelLink' | 'unlink' | 'setOn' | 'setDeleteOnOff' | 'answerTrust' | 'removeDevice' | 'setShare' | 'setPicked'>
+  remote: Pick<RemoteService, 'view' | 'onChange' | 'link' | 'cancelLink' | 'unlink' | 'setOn' | 'setDeleteOnOff' | 'answerTrust' | 'removeDevice' | 'setShare' | 'setPicked' | 'setAllow'>
   continueAt: Pick<ContinueScheduler, 'schedule' | 'cancel'>
   /** Every session's built-in browser. */
   browser?: Pick<BrowserManager, 'action' | 'states'>
@@ -138,6 +138,7 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.remoteAnswerTrust, (id: unknown, approve: unknown, days: unknown) =>
     (typeof id === 'string' ? d.remote.answerTrust(id, approve === true, days === 30 ? 30 : undefined) : undefined))
   handle(IPC.remoteSetShare, (mode: unknown) => d.remote.setShare(mode === 'picked' ? 'picked' : 'all'))
+  handle(IPC.remoteSetAllow, (what: unknown, on: unknown) => (what === 'write' || what === 'start' ? d.remote.setAllow(what, on === true) : undefined))
   handle(IPC.remoteSetPicked, (id: unknown, on: unknown) => (typeof id === 'string' ? d.remote.setPicked(id, on === true) : undefined))
   handle(IPC.remoteRemoveDevice, (id: unknown) => (typeof id === 'string' ? d.remote.removeDevice(id) : undefined))
   handle(IPC.listSshKeys, () => listSshKeys(paths.sshDir))

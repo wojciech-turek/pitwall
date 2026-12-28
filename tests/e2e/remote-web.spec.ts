@@ -42,7 +42,7 @@ const setSessions = (change: (s: SessionView) => SessionView): void => {
   snap = { ...snap, sessions: snap.sessions.map(change) }
   for (const cb of [...snapListeners]) cb()
 }
-const PROMPT = ` Bash command
+let prompt = ` Bash command
 
    pnpm test
    Run the tests
@@ -110,14 +110,15 @@ test.beforeAll(async () => {
         did.push(['press', id, steps])
         setSessions((x) => (x.id === id ? { ...x, status: 'working', needsInput: undefined } : x))
       },
-      screen: async () => PROMPT,
+      screen: async () => prompt,
       start: async (folder, title, prompt, agent) => {
         did.push(['start', folder, title, prompt, agent])
         snap = { ...snap, sessions: [...snap.sessions, session('s_5', title, { status: 'working' })] }
         for (const cb of [...snapListeners]) cb()
         return 's_5'
       },
-      codexAvailable: async () => true
+      codexAvailable: async () => true,
+      stop: async (id) => { did.push(['stop', id]) }
     },
     openExternal: (u) => { opened.push(u) },
     hostName: 'Test Mac', pollMs: 200
@@ -176,6 +177,10 @@ test('signed in is not enough: the device must be approved on the computer, by c
   await expect(page.locator('.code')).toHaveText(`${req.code.slice(0, 3)} ${req.code.slice(3)}`)
   await page.screenshot({ path: join(SCREENS, 'remote-web-trust.png') })
   await service.answerTrust(req.id, true)
+  // The server's word that it was approved is not enough: the person says so here too, and until then nothing is read.
+  await expect(page.getByRole('heading', { name: 'Did you approve it there?' })).toBeVisible()
+  await expect(page.getByText('Fix login')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Yes, I approved it there' }).click()
   await expect(page.getByRole('heading', { name: 'Trusted' })).toBeVisible()
   await page.getByRole('button', { name: 'Done' }).click()
   await expect(page.getByText('Sharing')).toBeVisible()
@@ -208,7 +213,7 @@ test('a chat opens at its newest message, loads older ones on scrolling up, and 
     await scroller.evaluate((el) => { (el as unknown as { scrollTop: number }).scrollTop = 0 })
     return page.getByText('question 1', { exact: true }).count()
   }, { timeout: 30_000 }).toBe(1)
-  await expect(page.getByText('The start of what is kept here.')).toBeVisible()
+  await expect(page.getByText('Older messages are not kept here.')).toBeVisible()
 
   // Scrolled up, a new message doesn't move the view; it offers a way down.
   await appendFile(transcript, line('user', 'one more thing') + line('assistant', 'Fresh reply from the agent.'))
@@ -256,6 +261,9 @@ test('a message written on the phone reaches the session and shows in the chat',
   await expect(box).toHaveValue('')
   // The session is working now: nothing more can be sent until it is done.
   await expect(page.getByText('Claude is working. You can send when it is done.')).toBeVisible()
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await expect.poll(() => did.at(-1)).toEqual(['stop', 's_1'])
+  did.pop()
   await box.fill('and one more')
   await expect(send).toBeDisabled()
   await box.fill('')
@@ -283,7 +291,18 @@ test('a permission prompt shows what the terminal shows, and the keys that answe
   await expect(page.getByText('It is asking for permission.')).toBeVisible()
   await expect(page.locator('.screen')).toContainText('Do you want to proceed?')
   await page.screenshot({ path: join(SCREENS, 'remote-web-permission.png') })
-  await page.getByRole('button', { name: 'Press 1' }).click()
+  // The prompt's choices are buttons with their words; a reply can be typed where the prompt asks for one.
+  await expect(page.getByRole('button', { name: "Yes, and don't ask again for pnpm test" })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Type a reply' })).toBeVisible()
+  // The terminal moved on since it was read: nothing is pressed, and the new screen is shown.
+  const first = prompt
+  prompt = first.replace('pnpm test\n', 'rm -rf build\n')
+  await page.getByRole('button', { name: 'Yes', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText('The terminal shows something else now. Read it, then answer.')
+  await expect(page.locator('.screen')).toContainText('rm -rf build')
+  expect(did.some((d) => (d as unknown[])[0] === 'press')).toBe(false)
+  await page.screenshot({ path: join(SCREENS, 'remote-web-permission-changed.png') })
+  await page.getByRole('button', { name: 'Yes', exact: true }).click()
   await expect.poll(() => did.at(-1)).toEqual(['press', 's_3', [{ keys: ['1'] }]])
   // Answered: the session works on, and the message box is back.
   await expect(page.getByRole('textbox', { name: 'Message Claude' })).toBeVisible()
@@ -353,7 +372,7 @@ test('notifications: turned on with a tap, sent sealed, and opened by the servic
   cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => { registrations.push(...e.registrations) })
   await cdp.send('ServiceWorker.enable')
   await page.getByRole('link', { name: 'All sessions' }).click()
-  await page.getByRole('link', { name: 'This device and security' }).click()
+  await page.getByRole('link', { name: 'Settings' }).click()
   // The browser's push service isn't there in a test: its answer is made up; everything after it is real.
   await page.evaluate(`(() => {
     const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', toJSON: () => ({ keys: { p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) } }), unsubscribe: async () => { held = null; return true } }
@@ -420,7 +439,7 @@ test('a computer is removed from the website: the server forgets it and what it 
   await page.getByRole('button', { name: 'Keep' }).click()
   expect(remote.db.computers()).toHaveLength(1)
   await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
-  await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
+  await page.getByRole('button', { name: 'Delete Studio Mac' }).click()
   await expect(page.getByText('No computer is linked yet.')).toBeVisible()
   expect(remote.db.computers()).toEqual([])
 })

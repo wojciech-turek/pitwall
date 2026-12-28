@@ -176,6 +176,8 @@ export interface PitwallApi {
   /** Share every session with trusted devices, or only the ones picked. */
   remoteSetShare(mode: 'all' | 'picked'): Promise<void>
   remoteSetPicked(sessionId: string, on: boolean): Promise<void>
+  /** What trusted devices may do besides reading: write to sessions, start sessions. */
+  remoteSetAllow(what: 'write' | 'start', on: boolean): Promise<void>
   remoteRemoveDevice(id: string): Promise<void>
   /** The built-in browser of a session: show or hide it, load an address, close it, … */
   browser(sessionId: string, action: BrowserAction): Promise<BrowserActionResult>
@@ -268,6 +270,7 @@ export const IPC = {
   remoteAnswerTrust: 'pitwall:remoteAnswerTrust',
   remoteSetShare: 'pitwall:remoteSetShare',
   remoteSetPicked: 'pitwall:remoteSetPicked',
+  remoteSetAllow: 'pitwall:remoteSetAllow',
   remoteRemoveDevice: 'pitwall:remoteRemoveDevice',
   browser: 'pitwall:browser',
   getBrowserStates: 'pitwall:getBrowserStates',
