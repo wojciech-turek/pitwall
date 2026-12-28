@@ -63,8 +63,8 @@ In Pitwall: Settings → Remote, and a small indicator in the title bar while it
 | On | Sends status changes and new messages. Accepts signed commands from trusted devices. |
 | Turned off | Tells the server "offline", closes the connection. If "Delete the chats from the server" is ticked, the server deletes this computer's sessions and messages. |
 
-- **Turning itself off.** "After 8 hours", "When I'm back" (the first keyboard or mouse use in Pitwall after the
-  screen was locked) or "Never". This keeps the database quiet without having to remember the switch.
+- **Turning itself off.** You choose each time you turn it on: 8 hours, 24 hours, or until switched off. Pitwall
+  remembers the last choice.
 - **Scope.** All sessions, or only picked ones (a "Share" item on a session's menu). A project can be left out
   entirely, for client work.
 - **Pitwall quit or the computer asleep.** The connection drops and the website shows the computer as offline with
@@ -77,6 +77,20 @@ To keep the database small even while on:
 - One message is cut at 64 KB (the limit the hook already uses for a reply).
 - Status updates are sent at most once a second per session.
 - The server keeps the last 500 messages per session and deletes a session's messages when it is archived.
+
+### Loading a chat on the website
+
+History is the last 500 messages of each session. The website never loads all of it at once.
+
+- Opening a session fetches the newest 30 messages and shows them at once, scrolled to the bottom.
+- Scrolling up fetches the next 30 older ones, by order number, and keeps your place while they are added above.
+- The list is virtualised: only the messages on screen (and a few around them) exist in the page, so a long chat
+  scrolls as smoothly as a short one on a phone.
+- New messages arrive over the live connection. If you are at the bottom the view follows; if you have scrolled up
+  it stays put and shows "New messages" to jump down.
+- Messages already fetched are kept (still encrypted) in the browser, so reopening a session is instant and only
+  what is newer is fetched.
+- The session list loads first and alone. No chat is fetched until its session is opened.
 
 ## What Pitwall sends, and where it comes from
 
@@ -182,7 +196,7 @@ or environment variables, archiving, adding folders, linking or trusting devices
 | Your trusted phone is stolen, unlocked | Messages can be sent until you remove the phone in Pitwall or turn Remote off. Approvals still need Face ID. |
 | A command is copied on the way and sent again | Refused: the number was already used. |
 | An agent's reply contains HTML or a script | The website shows replies as text or cleaned Markdown, under a strict content security policy. |
-| A session runs in bypass mode | A message from a trusted device runs without further questions, as it does at the desk. Pitwall can leave bypass sessions read-only for Remote (a setting, on by default). |
+| A session runs in bypass mode | It is used from the website as at the desk: a message from a trusted device runs without further questions. Decided: no special rule for bypass sessions. The trusted-device check is the guard. |
 | The website's own code is tampered with (someone breaks into the server and changes it) | It could read chats and misuse a trusted device's key while that page is open on the device. This is the limit of a website compared with an app. The Face ID step on approvals and the activity list are the guards. Keeping the server patched and reachable only by SSH key matters for this reason. |
 
 Known risk to test early: iOS can clear a website's storage if the site isn't used for a while, which would drop
@@ -195,7 +209,7 @@ A small Hetzner cloud machine, the smallest size is enough for one person.
 
 - **One program:** a Node service (TypeScript, so it can share message types with Pitwall) that serves the website,
   holds the WebSocket connections and stores data in SQLite on the machine's disk.
-- **HTTPS:** Caddy in front, which gets and renews the certificate by itself. This needs a domain name.
+- **HTTPS:** Caddy in front, which gets and renews the certificate by itself. This needs a domain name; `remote.example.com` stands in for it until one is chosen.
 - **One owner:** on first start the service prints a one-time setup link. Opening it registers your passkey. After
   that, registration is closed for good. There is no sign-up page to attack.
 - **Upkeep, which is yours with a server of your own:**
@@ -240,9 +254,8 @@ can change anything on a computer.
 
 ## Open questions
 
-1. Should bypass sessions accept messages from Remote, or be read-only there?
-2. How long should chats stay on the server while Remote is on: the last 500 messages per session, or less?
-3. Is one line per tool use enough on the phone, or do you want to see command output and diffs too? That is much
-   more data, and more of your code on the server.
-4. Auto-off default: 8 hours, or something else?
-5. A domain name for the site.
+None for now. Settled on 28 December: bypass sessions work normally from the website; one line per tool use; 500
+messages of history per session; auto-off of 8 hours, 24 hours or until switched off; a placeholder domain.
+
+Still to verify while building (see above): how permissions are answered (keys in the terminal, or a hook that
+returns the decision), and whether iOS clears a website's stored keys after a period without use.
