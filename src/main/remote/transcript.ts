@@ -1,6 +1,6 @@
 import { open, readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { MESSAGE_CAP, type RemoteMessage } from '@shared/remote/protocol'
+import { MESSAGE_CAP, type RemoteMessage, type RemoteQuestion } from '@shared/remote/protocol'
 import { claudeProjectDirName } from '../conversations'
 
 /**
@@ -51,6 +51,23 @@ export function toolLine(name: string, input: unknown): string {
   return mcp ? oneLine(`Used ${mcp[2]} (${mcp[1]})`) : oneLine(`Used ${name}`)
 }
 
+/** An AskUserQuestion's questions and choices, for the website to show as buttons; undefined when it has none it can show. */
+export function questionOf(id: unknown, input: unknown): RemoteQuestion | undefined {
+  const list = input && typeof input === 'object' ? (input as { questions?: unknown }).questions : undefined
+  if (typeof id !== 'string' || !Array.isArray(list) || !list.length || list.length > 6) return undefined
+  const questions: RemoteQuestion['questions'] = []
+  for (const raw of list) {
+    const q = (raw ?? {}) as { question?: unknown; header?: unknown; multiSelect?: unknown; options?: unknown }
+    const options = (Array.isArray(q.options) ? q.options : []).map((o) => {
+      const v = (o ?? {}) as { label?: unknown; description?: unknown }
+      return { label: str(v.label).slice(0, 200), ...(str(v.description) ? { description: str(v.description).slice(0, 500) } : {}) }
+    })
+    if (!str(q.question) || !options.length || options.length > 8 || options.some((o) => !o.label)) return undefined
+    questions.push({ question: str(q.question).slice(0, 1000), ...(str(q.header) ? { header: str(q.header).slice(0, 60) } : {}), ...(q.multiSelect === true ? { multi: true } : {}), options })
+  }
+  return { id, questions }
+}
+
 /** Text cut to MESSAGE_CAP bytes, at a character boundary. */
 function capped(text: string): { text: string; cut?: true } {
   if (text.length * 3 <= MESSAGE_CAP || Buffer.byteLength(text) <= MESSAGE_CAP) return { text }
@@ -74,13 +91,14 @@ export function lineMessages(line: string): RemoteMessage[] {
   const out: RemoteMessage[] = []
   for (const b of blocks) {
     if (!b || typeof b !== 'object') continue
-    const block = b as { type?: unknown; text?: unknown; name?: unknown; input?: unknown }
+    const block = b as { type?: unknown; text?: unknown; name?: unknown; input?: unknown; id?: unknown }
     if (block.type === 'tool_result') return [] // a tool's output, filed under "user"
     if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
       if (r.type === 'user' && WRAPPED.test(block.text)) continue
       out.push({ role: r.type, at, ...capped(block.text) })
     } else if (block.type === 'tool_use' && r.type === 'assistant' && typeof block.name === 'string') {
-      out.push({ role: 'tool', at, text: toolLine(block.name, block.input) })
+      const question = block.name === 'AskUserQuestion' ? questionOf(block.id, block.input) : undefined
+      out.push({ role: 'tool', at, text: toolLine(block.name, block.input), ...(question ? { question } : {}) })
     }
   }
   return out

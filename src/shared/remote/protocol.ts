@@ -36,10 +36,49 @@ export interface RemoteSession {
 }
 
 /** One line of a chat. `tool` is one line per tool use ("Ran pnpm test"), never its output. */
-export interface RemoteMessage { role: 'user' | 'assistant' | 'tool'; text: string; at: number; cut?: boolean }
+export interface RemoteMessage {
+  role: 'user' | 'assistant' | 'tool'; text: string; at: number; cut?: boolean
+  /** The agent asked the person a question with choices (a `tool` line): what the website shows as buttons. */
+  question?: RemoteQuestion
+}
+
+/** A question with choices, as Claude's AskUserQuestion asks it. `id` is the tool use it belongs to. */
+export interface RemoteQuestion {
+  id: string
+  questions: { header?: string; question: string; multi?: boolean; options: { label: string; description?: string }[] }[]
+}
+/** The answer to one question: the options picked (by position), or text typed in place of them (or with them, when many may be picked). */
+export interface QuestionAnswer { picks: number[]; other?: string }
+
+/** Keys a device may press in a session that is waiting for the person; nothing else is ever typed for `keys`. */
+export const REMOTE_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'y', 'n', 'Enter', 'Escape', 'Up', 'Down', 'Left', 'Right', 'Tab', 'Space'] as const
+export type RemoteKey = typeof REMOTE_KEYS[number]
+
+/**
+ * What a trusted device asks a computer to do. Sealed with the computer's content key (the server can't read it)
+ * and signed with the device's key (the server can't make one up or change one).
+ */
+export type RemoteCommand =
+  /** Type a message into the session's agent and send it; refused unless the agent is idle at its prompt. */
+  | { kind: 'send'; session: string; text: string }
+  /** Answer the question the session is waiting on. */
+  | { kind: 'answer'; session: string; question: RemoteQuestion; answers: QuestionAnswer[] }
+  /** What the session's terminal shows now (to see a prompt the agent is waiting on). */
+  | { kind: 'screen'; session: string }
+  /** Press keys in a session that is waiting for the person. */
+  | { kind: 'keys'; session: string; keys: RemoteKey[] }
+/** A command's outcome. `error` is a sentence for the person; `screen` answers `screen` and follows `keys`. */
+export interface RemoteResult { ok: boolean; error?: string; screen?: string }
+/** A message typed on the website is cut here (characters). */
+export const SEND_MAX = 20_000
 
 export const sessionContext = (computer: string, session: string): string[] => ['session', computer, session]
 export const messageContext = (computer: string, session: string, seq: number): string[] => ['message', computer, session, String(seq)]
+export const commandContext = (computer: string, device: string, id: string): string[] => ['command', computer, device, id]
+export const resultContext = (computer: string, device: string, id: string): string[] => ['result', computer, device, id]
+/** What a device signs when it sends a command. */
+export const commandFields = (computer: string, device: string, id: string, at: number, sealed: string): string[] =>
+  ['pitwall-remote command', computer, device, id, String(at), sealed]
 export const keyContext = (computer: string, device: string): string[] => ['key', computer, device]
 /** What a computer signs when it hands a device its content key. */
 export const keyGrantFields = (computer: string, device: string, w: WrappedKey): string[] =>
@@ -60,12 +99,16 @@ export type DeviceToComputer =
   /** Step 3: the card and the nonce the promise was made with. */
   | { t: 'trust-reveal'; card: DeviceCard; nonce: string }
   | { t: 'trust-cancel' }
+  /** A sealed, signed RemoteCommand from a trusted device. `at` is when it was made (ms); old ones are refused. */
+  | { t: 'command'; device: string; id: string; at: number; sealed: string; signature: string }
 
 export type ComputerToDevice =
   /** Step 2: the computer's public key and its nonce. */
   | { t: 'trust-reply'; computerPublic: string; nonce: string }
   /** The person at the computer approved (with the content key for this device) or refused. */
   | { t: 'trust-done'; ok: true; grant: KeyGrant } | { t: 'trust-done'; ok: false; reason: string }
+  /** A command's sealed RemoteResult; `refused`: the computer would not open it (not trusted, too old, Remote off). */
+  | { t: 'command-done'; id: string; sealed: string } | { t: 'command-done'; id: string; refused: string }
 
 // ---- Computer and server ---------------------------------------------------------------------------------------
 

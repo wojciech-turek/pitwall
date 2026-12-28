@@ -15,6 +15,7 @@ import type { Notifier } from '../notifier'
 import { eventsFile, sessionDir } from '../paths'
 import { shellTabArgv } from '../platform'
 import { claudeTmuxName, serverTmuxName, shellTmuxName } from '../tmux'
+import type { KeyStep } from '@shared/remote/answers'
 import { Conversations } from './continue'
 import { isAnswerInput } from './input'
 import { notificationBody } from './notify-text'
@@ -85,6 +86,8 @@ export class SessionManager {
   private publishTimer: NodeJS.Timeout | null = null
   private sweepTimer: NodeJS.Timeout | null = null
   private sweeping = false
+  /** The pause after each key pressKeys presses (ms): a prompt redraws before it takes the next. */
+  keyGapMs = 150
   /** How often running subagents are checked for an end Claude didn't report (set before init). */
   sweepMs = SWEEP_MS
   private unsubStore: (() => void) | null = null
@@ -284,6 +287,32 @@ export class SessionManager {
       const x = d.sessions.find((y) => y.id === sessionId)
       if (x) delete x.markedUnread
     }).catch(() => {}).finally(() => { this.clearing.delete(sessionId) })
+  }
+
+  /**
+   * Presses keys in a session that is waiting for the person (a question, a permission prompt), one step at a time
+   * with a pause between: the prompt redraws after each. Refuses (throws) unless the session is waiting.
+   */
+  async pressKeys(id: string, steps: KeyStep[]): Promise<void> {
+    const s = this.session(id)
+    if (!s || s.archivedAt !== undefined) throw new Error('Session not found.')
+    if (this.statusOf(id) !== 'needs_you') throw new Error(`${s.title} isn't waiting for an answer.`)
+    const name = claudeTmuxName(id)
+    for (const step of steps) {
+      if ('text' in step) await this.deps.backend.sendKeys(name, [step.text], true)
+      else for (const key of step.keys) {
+        await this.deps.backend.sendKeys(name, [key])
+        await new Promise((done) => setTimeout(done, this.keyGapMs))
+      }
+      await new Promise((done) => setTimeout(done, this.keyGapMs))
+    }
+  }
+
+  /** What the session's agent terminal shows now, as text. */
+  async screenOf(id: string): Promise<string> {
+    const s = this.session(id)
+    if (!s || s.archivedAt !== undefined) throw new Error('Session not found.')
+    return this.deps.backend.capture(claudeTmuxName(id))
   }
 
   /**

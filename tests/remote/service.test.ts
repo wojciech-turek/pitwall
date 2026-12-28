@@ -287,4 +287,91 @@ describe('remote service', () => {
     expect(s.view()).toMatchObject({ on: false, connection: 'off' })
     expect(s.view().error).toMatch(/no longer has this computer/)
   })
+
+  it('a trusted device sends a message, answers a question and presses keys; the computer records each', async () => {
+    const calls: unknown[] = []
+    const s = makeService({
+      actions: {
+        send: async (id, text) => { if (id === 's_2') throw new Error('Second is busy (working); wait for it first.'); calls.push(['send', id, text]) },
+        press: async (id, steps) => { calls.push(['press', id, steps]) },
+        screen: async () => `${'old line\n'.repeat(100)}Allow this command?\n 1. Yes\n 2. No\n\n\n`
+      }
+    })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+
+    expect(await device.command(computer, { kind: 'send', session: 's_1', text: '  now add tests\n' })).toEqual({ ok: true })
+    expect(calls).toEqual([['send', 's_1', 'now add tests']])
+    // What the session's state refuses comes back as a sentence, sealed.
+    expect(await device.command(computer, { kind: 'send', session: 's_2', text: 'hi' })).toEqual({ ok: false, error: 'Second is busy (working); wait for it first.' })
+    expect(await device.command(computer, { kind: 'send', session: 's_1', text: '   ' })).toMatchObject({ ok: false })
+    expect(await device.command(computer, { kind: 'send', session: 'gone', text: 'hi' })).toEqual({ ok: false, error: 'That session is no longer there.' })
+
+    const question = { id: 'toolu_1', questions: [{ question: 'Which pet?', options: [{ label: 'Cat' }, { label: 'Dog' }] }] }
+    expect(await device.command(computer, { kind: 'answer', session: 's_1', question, answers: [{ picks: [1] }] })).toEqual({ ok: true })
+    expect(calls.at(-1)).toEqual(['press', 's_1', [{ keys: ['2'] }]])
+    expect(await device.command(computer, { kind: 'answer', session: 's_1', question, answers: [{ picks: [5] }] })).toEqual({ ok: false, error: 'That is not one of the choices.' })
+
+    // The screen is its last lines only; keys are a fixed set.
+    const shown = await device.command(computer, { kind: 'keys', session: 's_1', keys: ['1', 'Enter'] }) as { ok: boolean; screen: string }
+    expect(shown.ok).toBe(true)
+    expect(shown.screen.endsWith('Allow this command?\n 1. Yes\n 2. No')).toBe(true)
+    expect(shown.screen.split('\n')).toHaveLength(60)
+    expect(calls.at(-1)).toEqual(['press', 's_1', [{ keys: ['1', 'Enter'] }]])
+    expect(await device.command(computer, { kind: 'keys', session: 's_1', keys: ['C-c' as never] })).toMatchObject({ ok: false })
+    expect(calls).toHaveLength(3)
+
+    expect(s.view().activity.map((a) => [a.device, a.text])).toEqual([
+      ['iPhone · Safari', 'Pressed 1 Enter in Fix login'], ['iPhone · Safari', 'Answered a question in Fix login'], ['iPhone · Safari', 'Sent a message to Fix login']
+    ])
+    // The server passed these on without being able to read them.
+    expect(JSON.stringify(remote.db.history(computer, 's_1', undefined, 10))).not.toMatch(/add tests/)
+  })
+
+  it('runs nothing for a device it does not trust, nor a request that was changed, repeated or is old', async () => {
+    const calls: unknown[] = []
+    const s = makeService({ actions: { send: async (id, text) => { calls.push([id, text]) }, press: async () => {}, screen: async () => '' } })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    const send = { kind: 'send' as const, session: 's_1', text: 'delete everything' }
+
+    // A signed-in browser that was never approved, using the content key it should not have.
+    const stranger = await TestDevice.create(base, 'Stranger')
+    stranger.keys.set(computer, device.keys.get(computer)!)
+    expect(await stranger.command(computer, send)).toEqual({ refused: 'This device is not trusted by that computer.' })
+    // It claims to be the trusted device, but can't sign as it.
+    expect(await stranger.command(computer, send, (m) => { m.device = device.id })).toEqual({ refused: 'The request could not be checked.' })
+    // A request changed on the way.
+    expect(await device.command(computer, send, (m) => { m.at += 1 })).toEqual({ refused: 'The request could not be checked.' })
+    expect(calls).toEqual([])
+
+    // The same request a second time is ignored: sent once, run once.
+    let kept: unknown
+    expect(await device.command(computer, send, (m) => { kept = { ...m } })).toEqual({ ok: true })
+    device.peer.send({ t: 'to-computer', computer, msg: kept as never })
+    await new Promise((done) => setTimeout(done, 300))
+    expect(calls).toEqual([['s_1', 'delete everything']])
+
+    // Removed: its requests stop at once.
+    await s.removeDevice(device.id)
+    expect(await device.command(computer, send)).toEqual({ refused: 'This device is not trusted by that computer.' })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('refuses a request made more than a minute ago', async () => {
+    let clock = Date.now()
+    const calls: unknown[] = []
+    const s = makeService({ now: () => clock, actions: { send: async (id) => { calls.push(id) }, press: async () => {}, screen: async () => '' } })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    clock += 5 * 60_000
+    expect(await device.command(computer, { kind: 'send', session: 's_1', text: 'hi' })).toMatchObject({ refused: expect.stringContaining('too old') })
+    expect(calls).toEqual([])
+  })
 })

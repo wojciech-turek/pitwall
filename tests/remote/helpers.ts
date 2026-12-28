@@ -3,12 +3,13 @@ import type { AddressInfo } from 'node:net'
 import { WebSocket } from 'ws'
 import { createRemoteServer, type RemoteServer } from '../../remote/server/src/app'
 import {
-  b64, deviceIdOf, exportPublic, generateAgreementKey, generateSigningKey, randomBytes, sign, trustCode, trustCommit, unseal, unwrapContentKey, verify,
+  b64, deviceIdOf, exportPublic, generateAgreementKey, generateSigningKey, randomBytes, seal, sign, trustCode, trustCommit, unseal, unwrapContentKey, verify,
   type DeviceCard, type KeyPair
 } from '@shared/remote/crypto'
 import {
-  deviceAuthFields, keyContext, keyGrantFields, messageContext, sessionContext,
-  type BrowserToServer, type KeyGrant, type RemoteMessage, type RemoteSession, type ServerToBrowser
+  commandContext, commandFields, deviceAuthFields, keyContext, keyGrantFields, messageContext, resultContext, sessionContext,
+  type BrowserToServer, type ComputerToDevice, type DeviceToComputer, type KeyGrant, type RemoteCommand, type RemoteMessage, type RemoteResult,
+  type RemoteSession, type ServerToBrowser
 } from '@shared/remote/protocol'
 
 export const ORIGIN = 'http://remote.test'
@@ -132,5 +133,21 @@ export class TestDevice {
       return i >= 0 ? this.peer.got.splice(i, 1)[0] as Extract<ServerToBrowser, { t: 'messages' }> : null
     })
     return Promise.all(got.items.map(async (m) => ({ seq: m.seq, ...JSON.parse(await unseal(this.keys.get(computer)!, messageContext(computer, session, m.seq), m.sealed)) as RemoteMessage })))
+  }
+
+  /** Sends a command the way the website does: sealed for the computer, signed by this device. `tamper` changes what is sent. */
+  async command(computer: string, command: RemoteCommand, tamper: (m: Extract<DeviceToComputer, { t: 'command' }>) => void = () => {}): Promise<RemoteResult | { refused: string }> {
+    const id = b64(randomBytes(12))
+    const at = Date.now()
+    const sealed = await seal(this.keys.get(computer)!, commandContext(computer, this.id, id), JSON.stringify(command))
+    const msg = { t: 'command' as const, device: this.id, id, at, sealed, signature: await sign(this.sign.privateKey, commandFields(computer, this.id, id, at, sealed)) }
+    tamper(msg)
+    this.peer.send({ t: 'to-computer', computer, msg })
+    const done = await until('command result', () => {
+      const i = this.peer.got.findIndex((m) => m.t === 'from-computer' && m.msg.t === 'command-done' && m.msg.id === msg.id)
+      return i >= 0 ? (this.peer.got.splice(i, 1)[0] as Extract<ServerToBrowser, { t: 'from-computer' }>).msg as Extract<ComputerToDevice, { t: 'command-done' }> : null
+    })
+    if ('refused' in done) return { refused: done.refused }
+    return JSON.parse(await unseal(this.keys.get(computer)!, resultContext(computer, this.id, id), done.sealed)) as RemoteResult
   }
 }

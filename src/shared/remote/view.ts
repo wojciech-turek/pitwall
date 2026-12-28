@@ -20,6 +20,11 @@ export interface RemoteView {
   connection: 'off' | 'connecting' | 'online' | 'retrying'
   error?: string
   devices: { id: string; label: string; addedAt: number }[]
+  /** What trusted devices did on this computer, newest first. */
+  activity: RemoteActivity[]
   /** A device is asking to be trusted: show its code and ask. */
   trustRequest: { id: string; label: string; code: string } | null
 }
+
+/** One thing a trusted device did here ("Sent a message to …"). */
+export interface RemoteActivity { at: number; device: string; text: string }

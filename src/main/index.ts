@@ -436,6 +436,11 @@ async function bootstrap(): Promise<void> {
       const ctx = { settings: store.state.settings, home, env }
       return findTranscript(project ? sessionConfigDir(project, s, ctx) : defaultAccountDir(ctx), s.cwd, s.claudeSessionId)
     },
+    actions: {
+      send: (id, text) => mgr.sendText(id, text),
+      press: (id, steps) => mgr.pressKeys(id, steps),
+      screen: (id) => mgr.screenOf(id)
+    },
     openExternal: (url) => { if (!QUIET) void shell.openExternal(url) },
     hostName: hostname().replace(/\.(local|lan|home)$/i, '') || 'This computer',
     log: (line) => console.log(line)

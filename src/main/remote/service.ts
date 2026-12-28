@@ -2,15 +2,17 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import {
   b64, deviceIdOf, exportContentKey, exportPrivate, exportPublic, generateSigningKey, importContentKey, importSigningPrivate, newContentKey,
-  randomBytes, seal, sign, trustCode, trustCommit, wrapContentKey, type DeviceCard
+  randomBytes, seal, sign, trustCode, trustCommit, unseal, verify, wrapContentKey, type DeviceCard
 } from '@shared/remote/crypto'
+import { questionKeys, type KeyStep } from '@shared/remote/answers'
 import {
-  computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, sessionContext,
+  commandContext, commandFields, COMMAND_TTL_MS, computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, REMOTE_KEYS,
+  resultContext, SEND_MAX, sessionContext,
   type ComputerToDevice, type ComputerToServer, type DeviceToComputer, type KeyGrant, type LinkPoll, type LinkStarted,
-  type RemoteMessage, type RemoteSession, type SealedMessage, type ServerToComputer
+  type RemoteCommand, type RemoteMessage, type RemoteResult, type RemoteSession, type SealedMessage, type ServerToComputer
 } from '@shared/remote/protocol'
-import { AUTO_OFF_MS, type AutoOff, type RemoteView } from '@shared/remote/view'
-import type { AppSnapshot, SessionView } from '@shared/types'
+import { AUTO_OFF_MS, type AutoOff, type RemoteActivity, type RemoteView } from '@shared/remote/view'
+import { agentOf, type AppSnapshot, type SessionView } from '@shared/types'
 import { readNew, type ReadMark } from './transcript'
 
 /**
@@ -34,6 +36,15 @@ export interface RemoteDeps {
   onSessionActivity?: (cb: (sessionId: string) => void) => () => void
   /** The transcript of the session's current conversation, if it has one yet. */
   transcriptOf: (session: SessionView) => Promise<string | null>
+  /**
+   * What a trusted device may do in a session. Each refuses (throws a sentence for the person) when the session isn't
+   * in the state for it: `send` unless the agent is idle at its prompt, `press` unless it is waiting for the person.
+   */
+  actions?: {
+    send(sessionId: string, text: string): Promise<void>
+    press(sessionId: string, steps: KeyStep[]): Promise<void>
+    screen(sessionId: string): Promise<string>
+  }
   openExternal: (url: string) => void
   hostName: string
   log?: (line: string) => void
@@ -58,6 +69,8 @@ interface RemoteFile {
   pendingWipe?: boolean
   /** How far each session's transcript has been uploaded, and the next order number. */
   uploads: Record<string, Upload>
+  /** What trusted devices did here, newest last. */
+  activity?: RemoteActivity[]
 }
 
 const EMPTY: RemoteFile = { version: 1, serverUrl: '', devices: [], on: false, onUntil: null, autoOff: '8h', deleteOnOff: true, uploads: {} }
@@ -65,6 +78,8 @@ const BATCH_BYTES = 300 * 1024
 const BATCH_ITEMS = 50
 const TRUST_WAIT_MS = 3 * 60_000
 const LABEL_MAX = 60
+const ACTIVITY_KEPT = 50
+const SCREEN_LINES = 60
 
 const oneLine = (s: string | undefined, max: number): string | undefined => {
   if (!s) return undefined
@@ -88,7 +103,7 @@ export function remoteSession(s: SessionView, snap: AppSnapshot): RemoteSession 
   const project = sp && snap.projects.find((p) => p.id === sp.projectId)
   return {
     id: s.id, title: s.title, project: project?.name ?? '', folder: sp?.name ?? '', branch: s.liveBranch ?? s.branch,
-    status: s.status, needsInput: s.needsInput, agent: 'claude',
+    status: s.status, needsInput: s.needsInput, agent: agentOf(s),
     pr: s.pr && { number: s.pr.number, state: s.pr.state, checks: s.pr.checks, url: s.pr.url },
     diff: s.diffStat, createdAt: s.createdAt, lastActivityAt: s.lastActivityAt, lastMessage: oneLine(s.lastMessage, 200),
     bypass: s.bypassPermissions || undefined, limitHit: s.limitHit || undefined, pinned: s.pinned || undefined
@@ -120,6 +135,8 @@ export class RemoteService {
   private unsubs: (() => void)[] = []
   private disposed = false
   private unlinking = false
+  /** Commands already run (id -> when it can be forgotten): the same one is never run twice. */
+  private seen = new Map<string, number>()
 
   constructor(private readonly d: RemoteDeps) {}
 
@@ -186,6 +203,7 @@ export class RemoteService {
       on: s.on, onUntil: s.onUntil, autoOff: s.autoOff, deleteOnOff: s.deleteOnOff,
       connection: this.connection, error: this.error,
       devices: s.devices.map((d) => ({ id: d.id, label: d.label, addedAt: d.addedAt })),
+      activity: [...(s.activity ?? [])].reverse(),
       trustRequest: this.trust?.card && this.trust.code ? { id: this.trust.conn, label: this.trust.card.label, code: this.trust.code } : null
     }
   }
@@ -598,7 +616,87 @@ export class RemoteService {
       this.changed()
     } else if (msg.t === 'trust-cancel') {
       if (this.trust?.conn === conn) this.dropTrustRequest()
+    } else if (msg.t === 'command') {
+      await this.onCommand(conn, msg)
     }
+  }
+
+  // ---- Commands from trusted devices ----
+
+  /**
+   * A device asks for something to be done. It is done only if the device is one this computer trusts, the request
+   * carries that device's signature, is fresh, has not been run before, and opens with the content key.
+   */
+  private async onCommand(conn: string, msg: Extract<DeviceToComputer, { t: 'command' }>): Promise<void> {
+    const c = this.state.computer
+    const key = this.contentKey
+    if (!c || !key) return
+    const strings = [msg.device, msg.id, msg.sealed, msg.signature]
+    if (!strings.every((v) => typeof v === 'string') || msg.id.length > 64 || msg.sealed.length > 400_000 || !Number.isSafeInteger(msg.at)) return
+    const refuse = (refused: string): void => this.toDevice(conn, { t: 'command-done', id: msg.id, refused })
+    const device = this.state.devices.find((d) => d.id === msg.device)
+    if (!device) return refuse('This device is not trusted by that computer.')
+    if (!(await verify(device.signPublic, commandFields(c.id, device.id, msg.id, msg.at, msg.sealed), msg.signature))) return refuse('The request could not be checked.')
+    const now = this.now()
+    if (Math.abs(now - msg.at) > COMMAND_TTL_MS) return refuse("The request was too old. Check that your phone's clock is right.")
+    for (const [id, until] of this.seen) if (until < now) this.seen.delete(id)
+    if (this.seen.has(msg.id)) return
+    this.seen.set(msg.id, now + 2 * COMMAND_TTL_MS)
+    let command: RemoteCommand
+    try {
+      command = JSON.parse(await unseal(key, commandContext(c.id, device.id, msg.id), msg.sealed)) as RemoteCommand
+    } catch {
+      return refuse('The request could not be opened. Reload the page and try again.')
+    }
+    let result: RemoteResult
+    try {
+      result = await this.run(command, device)
+    } catch (e) {
+      result = { ok: false, error: e instanceof Error ? e.message : 'It could not be done.' }
+    }
+    this.toDevice(conn, { t: 'command-done', id: msg.id, sealed: await seal(key, resultContext(c.id, device.id, msg.id), JSON.stringify(result)) })
+  }
+
+  private async run(cmd: RemoteCommand, device: TrustedDevice): Promise<RemoteResult> {
+    const actions = this.d.actions
+    if (!actions || !cmd || typeof cmd !== 'object' || typeof cmd.session !== 'string') throw new Error('This computer can not do that.')
+    const s = this.shared().find((x) => x.id === cmd.session)
+    if (!s) throw new Error('That session is no longer there.')
+    const screen = async (): Promise<string> => (await actions.screen(s.id)).replace(/\s+$/, '').split('\n').slice(-SCREEN_LINES).join('\n')
+    switch (cmd.kind) {
+      case 'send': {
+        const text = typeof cmd.text === 'string' ? cmd.text.trim() : ''
+        if (!text) throw new Error('There is nothing to send.')
+        if (text.length > SEND_MAX) throw new Error('That message is too long.')
+        await actions.send(s.id, text)
+        this.note(device, `Sent a message to ${s.title}`)
+        this.poke(s.id)
+        return { ok: true }
+      }
+      case 'answer':
+        await actions.press(s.id, questionKeys(cmd.question, cmd.answers))
+        this.note(device, `Answered a question in ${s.title}`)
+        return { ok: true }
+      case 'screen':
+        return { ok: true, screen: await screen() }
+      case 'keys': {
+        const keys = Array.isArray(cmd.keys) ? cmd.keys : []
+        if (!keys.length || keys.length > 12 || !keys.every((k) => (REMOTE_KEYS as readonly string[]).includes(k))) throw new Error('Those keys can not be pressed from here.')
+        await actions.press(s.id, [{ keys }])
+        this.note(device, `Pressed ${keys.join(' ')} in ${s.title}`)
+        await new Promise((done) => setTimeout(done, 400))
+        return { ok: true, screen: await screen() }
+      }
+      default:
+        throw new Error('This computer can not do that yet. Update Pitwall on it.')
+    }
+  }
+
+  /** Records what a device did, for the person to see in Pitwall. */
+  private note(device: TrustedDevice, text: string): void {
+    this.state.activity = [...(this.state.activity ?? []), { at: this.now(), device: device.label, text }].slice(-ACTIVITY_KEPT)
+    void this.save()
+    this.changed()
   }
 
   /** The person at this computer compared the codes and approved the device, or refused it. */

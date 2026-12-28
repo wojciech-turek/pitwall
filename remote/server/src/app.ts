@@ -43,7 +43,7 @@ const FLOW_TTL_MS = 5 * 60_000
 const MAX_BODY = 64 * 1024
 /** A sealed message of MESSAGE_CAP bytes is about 88 KB of text; a batch from a computer stays under this. */
 const MAX_COMPUTER_FRAME = 1024 * 1024
-const MAX_BROWSER_FRAME = 16 * 1024
+const MAX_BROWSER_FRAME = 160 * 1024
 const MAX_SEALED_MESSAGE = 120 * 1024
 const MAX_SEALED_SESSION = 16 * 1024
 const MAX_SESSIONS = 1000
