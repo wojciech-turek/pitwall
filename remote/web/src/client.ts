@@ -88,6 +88,7 @@ function connect(): void {
   ws = socket
   socket.onopen = () => { retry = 0 }
   socket.onmessage = (e) => {
+    heard = Date.now()
     let m: ServerToBrowser
     try { m = JSON.parse(String(e.data)) as ServerToBrowser } catch { return }
     void onMessage(m).catch((err: unknown) => console.error(err))
@@ -97,6 +98,9 @@ function connect(): void {
     ws = null
     for (const done of waiting.values()) done(null)
     waiting.clear()
+    // Whether the computer did it is not known: say so, and don't leave the page waiting.
+    for (const c of commands.values()) c.done({ ok: false, error: 'The connection dropped before the computer answered. Check the session before trying again.' })
+    commands.clear()
     // Chats shown stay; each is brought up to date when the connection is back.
     set((s) => ({ connected: false, deviceProved: false, chats: Object.fromEntries(Object.entries(s.chats).map(([k, c]) => [k, { ...c, fresh: false, loadingOlder: false }])) }))
     // Signed out elsewhere, or the login ran out: the server refuses the connection. Ask it which.
@@ -105,11 +109,29 @@ function connect(): void {
   }
 }
 
-// The phone wakes the page with its connection long dead: reconnect at once rather than wait for the next retry.
+/** When the server was last heard from (ms). */
+let heard = 0
+
+/** Asks the server for a sign of life; a connection that gives none within `ms` is dead, and is replaced. */
+function check(ms: number): void {
+  const socket = ws
+  if (!socket || socket.readyState !== WebSocket.OPEN) { connect(); return }
+  const asked = Date.now()
+  send({ t: 'ping' })
+  setTimeout(() => {
+    if (ws !== socket || heard >= asked) return
+    // Closing a dead connection can take minutes to be noticed: let go of it now.
+    socket.onclose?.(new CloseEvent('close'))
+    try { socket.close() } catch { /* already gone */ }
+  }, ms)
+}
+
+// The phone wakes the page with its connection long dead, though it still looks open: find out at once.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && get().phase === 'ready') { retry = 0; connect() }
+  if (document.visibilityState === 'visible' && get().phase === 'ready') { retry = 0; check(3000) }
 })
-setInterval(() => send({ t: 'ping' }), 25_000)
+window.addEventListener('online', () => { if (get().phase === 'ready') { retry = 0; check(3000) } })
+setInterval(() => { if (get().phase === 'ready' && ws?.readyState === WebSocket.OPEN) check(10_000) }, 25_000)
 
 async function proveDevice(): Promise<void> {
   if (!device || !nonce) return
@@ -128,6 +150,8 @@ async function accept(computer: string, grant: KeyGrant): Promise<boolean> {
   }
   set((s) => ({ trustedBy: { ...s.trustedBy, [computer]: true } }))
   send({ t: 'list', computer })
+  // A new key (another device was removed there): open chats are read again with it.
+  for (const k of Object.keys(get().chats)) { const [c, s] = k.split('/'); if (c === computer) void refresh(c, s) }
   return true
 }
 
@@ -139,7 +163,10 @@ function forget(computer: string, andKey: boolean): void {
     if (andKey) delete trustedBy[computer]
     const sessions = { ...s.sessions }
     delete sessions[computer]
-    return { trustedBy, sessions, chats: Object.fromEntries(Object.entries(s.chats).filter(([k]) => !k.startsWith(`${computer}/`))) }
+    // An open chat stays open, empty: what the computer uploads again arrives into it. (Not when trust is gone.)
+    const chats = Object.fromEntries(Object.entries(s.chats).flatMap(([k, c]): [string, Chat][] =>
+      (!k.startsWith(`${computer}/`) ? [[k, c]] : andKey ? [] : [[k, { items: [], more: false, fresh: false, loadingOlder: false }]])))
+    return { trustedBy, sessions, chats }
   })
 }
 
@@ -256,10 +283,15 @@ async function refresh(computer: string, session: string): Promise<void> {
   const got = await history(computer, session)
   if (!got) return
   const items = await openMessages(computer, session, got.items)
-  const before = get().chats[k]
+  let before = get().chats[k]
+  const newest = items.length ? items[items.length - 1].seq : -1
+  // The newest page says where the chat ends. Anything held beyond it is from before the computer deleted and
+  // uploaded again (this device missed that): it goes, with the cache.
+  if (before?.items.length && (before.items[before.items.length - 1].seq > newest || (items.length && items[0].seq > before.items[before.items.length - 1].seq + 1))) {
+    await dropCache(computer, session)
+    before = { ...before, items: [], more: true }
+  }
   const after = merge(before, items, got.more)
-  // What was held didn't join up with the newest page: the cache is out of date too.
-  if (before?.items.length && items.length && items[0].seq > before.items[before.items.length - 1].seq + 1) await dropCache(computer, session)
   void cacheMessages(computer, session, got.items)
   set((s) => ({ chats: { ...s.chats, [k]: { ...after, fresh: true } } }))
 }

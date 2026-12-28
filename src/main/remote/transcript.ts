@@ -178,7 +178,7 @@ function codexCommand(v: unknown): string {
  * later record each finished item (`items`); older ones their messages and tool calls (`old`). A rollout with items
  * has the old records too, so a reader takes one kind or the other (as handoff.ts does).
  */
-export function codexLineMessages(line: string): { items: RemoteMessage[]; old: RemoteMessage[] } {
+export function codexLineMessages(line: string): { items: RemoteMessage[]; old: RemoteMessage[]; isItem?: boolean } {
   const none = { items: [], old: [] }
   if (!line.includes('"event_msg"') && !line.includes('"response_item"')) return none
   let r: Record<string, unknown> | null
@@ -190,8 +190,8 @@ export function codexLineMessages(line: string): { items: RemoteMessage[]; old: 
   if (r.type === 'event_msg' && p.type === 'item_completed') {
     const item = rec(p.item)
     switch (item?.type) {
-      case 'UserMessage': return { items: say('user', codexText(item.content)), old: [] }
-      case 'AgentMessage': return { items: say('assistant', codexText(item.content)), old: [] }
+      case 'UserMessage': return { items: say('user', codexText(item.content)), old: [], isItem: true }
+      case 'AgentMessage': return { items: say('assistant', codexText(item.content)), old: [], isItem: true }
       case 'CommandExecution': return { items: say('tool', `Ran ${codexCommand(item.command).split('\n')[0]}`), old: [] }
       case 'FileChange': {
         const paths = Array.isArray(item.changes) ? item.changes.map((x) => (typeof x === 'string' ? x : str(rec(x)?.path))) : Object.keys(rec(item.changes) ?? {})
@@ -199,7 +199,7 @@ export function codexLineMessages(line: string): { items: RemoteMessage[]; old: 
       }
       case 'McpToolCall': return { items: say('tool', `Used ${str(item.tool) || 'a tool'}${str(item.server) ? ` (${str(item.server)})` : ''}`), old: [] }
       case 'WebSearch': return { items: say('tool', `Searched the web: ${str(item.query)}`), old: [] }
-      default: return none
+      default: return { ...none, isItem: true }
     }
   }
   if (r.type === 'event_msg' && p.type === 'user_message') return { items: [], old: say('user', str(p.message)) }
@@ -239,7 +239,7 @@ export async function readNew(file: string, mark: ReadMark | undefined, agent: '
   let items = same && mark.items === true
   const offset = size > from ? await readLines(file, from, (line) => {
     const got = codexLineMessages(line)
-    if (line.includes('"item_completed"')) items = true
+    if (got.isItem || got.items.length) items = true
     messages.push(...got.items)
     old.push(...got.old)
   }) : from

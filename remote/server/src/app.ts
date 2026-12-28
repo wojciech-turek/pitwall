@@ -366,7 +366,8 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
       'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Content-Length': info.size,
       'Cache-Control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache'
     })
-    createReadStream(file).pipe(res)
+    // A file replaced while it is being sent (a deploy) ends that answer, not the server.
+    createReadStream(file).on('error', () => res.destroy()).pipe(res)
   }
 
   const server = createServer((req, res) => {
@@ -502,7 +503,7 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
               const sub = db.push(g.device)
               if (!sub || !sub.kinds.includes(m.kind)) continue
               const payload: PushPayload = { computer, n: m.n, sealed: m.sealed, grant: g }
-              void pushSend(sub, JSON.stringify(payload), vapid).then((status) => {
+              void pushSend(sub, JSON.stringify(payload), vapid).catch(() => 0).then((status) => {
                 // Gone: the browser dropped the subscription (the app was removed, or notifications turned off).
                 if (status === 404 || status === 410) db.removePush(g.device)
                 else if (status < 200 || status >= 300) log(`A push was not taken (${status}).`)
@@ -637,8 +638,9 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
       closing = true
       clearInterval(heartbeat)
       for (const wss of [computerWss, browserWss]) for (const ws of wss.clients) ws.terminate()
-      await new Promise<void>((done) => server.close(() => done()))
+      const closed = new Promise<void>((done) => server.close(() => done()))
       server.closeAllConnections()
+      await closed
       db.close()
     }
   }

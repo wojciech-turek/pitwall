@@ -471,7 +471,9 @@ describe('remote service', () => {
     expect(remote.db.stored(computer)).toEqual({})
     await s.setPicked('s_1', true)
     expect((await device.sessions(computer)).map((x) => x.id)).toEqual(['s_1'])
-    await until('its chat again', () => remote.db.stored(computer).s_1 === 1)
+    // Uploaded again under new order numbers: a device that missed the deletion never sees two messages under one.
+    await until('its chat again', () => remote.db.stored(computer).s_1 === 3)
+    expect((await device.history(computer, 's_1')).map((m) => [m.seq, m.text])).toEqual([[2, 'fix the login'], [3, 'Done. The login works.']])
     expect(s.view()).toMatchObject({ share: 'picked', picked: ['s_1'] })
     // A session that isn't shared can't be written to either.
     expect(await device.command(computer, { kind: 'send', session: 's_2', text: 'hi' })).toMatchObject({ ok: false })

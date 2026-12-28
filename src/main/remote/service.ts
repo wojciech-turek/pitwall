@@ -59,6 +59,7 @@ export interface RemoteDeps {
   /** Test seams. */
   now?: () => number
   pollMs?: number
+  flushMs?: number
 }
 
 interface TrustedDevice { id: string; signPublic: string; agreementPublic: string; label: string; addedAt: number; expiresAt?: number }
@@ -77,6 +78,11 @@ interface RemoteFile {
   pendingWipe?: boolean
   /** How far each session's transcript has been uploaded, and the next order number. */
   uploads: Record<string, Upload>
+  /**
+   * No order number below this is used again, also after everything was deleted from the server: a device that was
+   * asleep through that still holds old messages under their numbers, and must never see new ones under the same.
+   */
+  seqFloor?: number
   /** Which sessions are shared: all (also absent), or only the ones in `picked`. */
   share?: 'all' | 'picked'
   picked?: string[]
@@ -143,6 +149,10 @@ export class RemoteService {
   private starts: number[] = []
   private listeners = new Set<(v: RemoteView) => void>()
   private retry = 0
+  /** When the server was last heard from (ms). */
+  private heard = 0
+  /** List updates run one after another: a slow one never overwrites what a later one sent. */
+  private flushing: Promise<unknown> = Promise.resolve()
   private retryTimer: NodeJS.Timeout | null = null
   private offTimer: NodeJS.Timeout | null = null
   private pollTimer: NodeJS.Timeout | null = null
@@ -195,6 +205,8 @@ export class RemoteService {
     await this.dropExpired()
     this.expiryTimer = setInterval(() => { void this.dropExpired() }, 5 * 60_000)
     this.pollTimer = setInterval(() => {
+      // A timer doesn't count the time a computer sleeps: the clock is looked at as well.
+      if (this.state.on && this.state.onUntil !== null && this.state.onUntil <= this.now()) { void this.turnOff(); return }
       if (!this.ready) return
       for (const s of this.d.snapshot().sessions) if (s.status === 'working') this.poke(s.id)
     }, this.d.pollMs ?? 3000)
@@ -402,6 +414,16 @@ export class RemoteService {
     return true
   }
 
+  /** Drops a connection that has gone quiet and starts another. */
+  private reconnect(): void {
+    this.closeSocket()
+    this.dropTrustRequest()
+    if (!(this.state.on || this.state.pendingWipe)) { this.connection = 'off'; this.changed(); return }
+    this.connection = 'retrying'
+    this.changed()
+    this.retryTimer = setTimeout(() => this.connect(), 500)
+  }
+
   private closeSocket(): void {
     const ws = this.ws
     this.ws = null
@@ -423,6 +445,7 @@ export class RemoteService {
     this.ws = ws
     ws.addEventListener('message', (e) => {
       if (this.ws !== ws) return
+      this.heard = Date.now()
       let m: ServerToComputer
       try { m = JSON.parse(String(e.data)) as ServerToComputer } catch { return }
       void this.onServer(m).catch((err: unknown) => this.log(`error: ${String(err)}`))
@@ -445,6 +468,8 @@ export class RemoteService {
         void this.save()
         this.connection = 'off'
       } else if (this.state.on || this.state.pendingWipe) {
+        // Another Pitwall is connected as this computer (a copied data folder): don't fight it for the connection.
+        if (e.code === 4002) { this.retry = 5; this.error = 'Another Pitwall is connected as this computer.' }
         this.connection = 'retrying'
         this.retryTimer = setTimeout(() => this.connect(), Math.min(30_000, 1000 * 2 ** Math.min(this.retry++, 5)))
       } else {
@@ -466,7 +491,12 @@ export class RemoteService {
         this.ready = true
         this.retry = 0
         this.error = undefined
-        this.pingTimer = setInterval(() => this.send({ t: 'ping' }), 25_000)
+        this.heard = Date.now()
+        this.pingTimer = setInterval(() => {
+          // Nothing heard for two pings: the connection is dead without having said so (sleep, a changed network).
+          if (Date.now() - this.heard > 60_000) { this.reconnect(); return }
+          this.send({ t: 'ping' })
+        }, 25_000)
         if (this.unlinking) { this.send({ t: 'unlink' }); return }
         const wiped = !!this.state.pendingWipe
         if (wiped) this.wipeNow()
@@ -528,11 +558,17 @@ export class RemoteService {
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null
       void this.flushSessions().catch((e: unknown) => this.log(`error: ${String(e)}`))
-    }, 1000)
+    }, this.d.flushMs ?? 1000)
   }
 
   /** Sends what changed in the session list: the whole list when sessions came or went, else the ones that differ. */
-  private async flushSessions(connecting = false): Promise<void> {
+  private flushSessions(connecting = false): Promise<void> {
+    const run = this.flushing.then(() => this.flushNow(connecting))
+    this.flushing = run.catch((e: unknown) => this.log(`error: ${String(e)}`))
+    return run
+  }
+
+  private async flushNow(connecting: boolean): Promise<void> {
     const c = this.state.computer
     const key = this.contentKey
     if (!this.ready || !c || !key) return
@@ -622,8 +658,9 @@ export class RemoteService {
     // Anything but more of the same file starts from its recent end: a first upload, a new conversation, a rewritten file.
     const fresh = !sameFile || read.restarted
     const messages: RemoteMessage[] = fresh ? read.messages.slice(-FIRST_UPLOAD) : read.messages
-    const reset = !follows || read.restarted
-    let seq = Math.max(had?.seq ?? 0, stored === 'live' ? 0 : stored + 1)
+    // (A session whose transcript moved, to another account's folder say, is the same chat under a new path.)
+    const reset = !sameFile || read.restarted
+    let seq = Math.max(had?.seq ?? 0, stored === 'live' ? 0 : stored + 1, this.state.seqFloor ?? 0)
     if (!messages.length && !reset) { this.state.uploads[sessionId] = { ...read.mark, seq }; return }
     let batch: SealedMessage[] = []
     let bytes = 0
@@ -645,6 +682,7 @@ export class RemoteService {
       bytes += sealed.length
       if ((bytes > BATCH_BYTES || batch.length >= BATCH_ITEMS) && !flush()) return
     }
+    this.state.seqFloor = Math.max(this.state.seqFloor ?? 0, seq)
     if (this.contentKey !== key || !flush()) return // the key or the connection went: this session is started again
     this.state.uploads[sessionId] = { ...read.mark, seq }
     void this.save()

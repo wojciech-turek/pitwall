@@ -656,7 +656,7 @@ export default function App(): React.JSX.Element {
   const main = path === '/link' ? <LinkPage />
     : path === '/devices' ? <Devices wide={wide} />
       : fresh ? <NewSession key={fresh[1]} computer={fresh[1]} wide={wide} />
-      : chat ? <Chat computer={chat[1]} session={chat[2]} wide={wide} />
+      : chat ? <Chat key={chatKey(chat[1], chat[2])} computer={chat[1]} session={chat[2]} wide={wide} />
         : null
   return (
     <>
