@@ -14,7 +14,14 @@ Decisions taken from the conversation so far:
 - A website with a server in the middle, not a native app and not Claude's Remote Control.
 - Works for Claude and Codex sessions alike, because it works on Pitwall's sessions.
 - Remote is off unless you turn it on, per computer.
-- Trusted devices: signing in lets a browser read; only a device approved on the computer can act.
+- Trusted devices: only a device approved on the computer can read or act.
+
+Decided on 28 December:
+
+- For one person for now. There is no sign-up: the server has one owner.
+- Reading needs a trusted device too. A browser that is only signed in sees nothing. Chats are encrypted on the
+  computer so that only trusted devices can read them, and the server stores text it can't read.
+- The server is a small Hetzner machine.
 
 Defaults I chose where nothing was said (each is easy to change):
 
@@ -29,8 +36,8 @@ Defaults I chose where nothing was said (each is easy to change):
 ```
  iPhone / any browser                    Server                         Each computer
 ┌──────────────────────┐        ┌──────────────────────┐        ┌──────────────────────────┐
-│ Website              │  HTTPS │ Sign-in (passkeys)   │  WSS   │ Pitwall (Mac or Windows) │
-│  session list, chats │◄──────►│ Stores shared chats  │◄──────►│  Remote switch           │
+│ Website              │  HTTPS │ Sign-in (passkey)    │  WSS   │ Pitwall (Mac or Windows) │
+│  session list, chats │◄──────►│ Stores sealed chats  │◄──────►│  Remote switch           │
 │  device key (signs   │  live  │ Passes commands on   │ opened │  uploader                │
 │  commands)           │ updates│ Sends web push       │ by the │  trusted-device list     │
 └──────────────────────┘        └──────────────────────┘ computer│  checks every command    │
@@ -40,8 +47,8 @@ Defaults I chose where nothing was said (each is easy to change):
 - **Pitwall** opens one outbound secure WebSocket to the server while Remote is on. No port is opened on the
   computer, and no VPN is needed. The code lives in the main process and uses nothing platform-specific, so Mac and
   Windows behave the same. (The existing `pitwall` command socket is not involved; it doesn't exist on Windows.)
-- **The server** is deliberately simple: it knows accounts, stores what computers share, passes messages both ways
-  and sends push notifications. It never decides whether a command is allowed. Pitwall does.
+- **The server** is deliberately simple: it knows the owner, stores what computers share (encrypted), and passes
+  messages both ways. It can't read chats and it never decides whether a command is allowed. Pitwall does.
 - **The website** is one responsive web app. On a phone it can be added to the Home Screen, which is also what makes
   push notifications work on iOS.
 
@@ -102,28 +109,41 @@ Unlinking in Pitwall deletes the key and tells the server to delete that compute
 
 ## Trusted devices
 
-Two levels, on purpose:
-
-| | Signed in | Trusted |
-|---|---|---|
-| How | Passkey sign-in on the website | Signed in, then approved in Pitwall on a computer |
-| Can read sessions and chats | Yes | Yes |
-| Can send messages, answer permissions, start sessions | No | Yes, within that computer's switches |
-| Who decides | The server | Pitwall on each computer |
+Signing in alone gives nothing: the website shows "This device isn't trusted yet" and the list of computers by name.
+Reading and acting both need a device approved in Pitwall on a computer.
 
 How a device becomes trusted:
 
-1. On the device, tap "Trust this device". The browser makes a signing key that can't be exported (WebCrypto,
-   `extractable: false`) and keeps it in the browser's storage for the site.
-2. The server passes the device's public key to your computers that have Remote on.
+1. On the device, tap "Trust this device". The browser makes two keys that can't be exported (WebCrypto,
+   `extractable: false`), one for signing commands and one for opening chats, and keeps them in the browser's
+   storage for the site.
+2. The server passes the device's public keys to your computers that have Remote on.
 3. Pitwall shows "Trust this device?" with a six-digit code. The device shows a code too. Both work their code out
-   themselves from the two public keys, so if the server swapped a key on the way, the codes differ.
-4. You compare and approve in Pitwall. Pitwall adds the device's public key to its own trusted list, kept on the
-   computer. The server has no way to add a device.
+   themselves from the public keys, so if the server swapped a key on the way, the codes differ.
+4. You compare and approve in Pitwall. Pitwall adds the device to its own trusted list, kept on the computer. The
+   server has no way to add a device.
 5. Trust lasts 30 days or until removed, as chosen. Each other computer asks for its own confirmation the next time
    you sit at it.
 
 Removing a device in Pitwall takes effect at once, because Pitwall is the one that checks.
+
+### Chats only trusted devices can read
+
+- Each computer has a content key. Pitwall encrypts everything it uploads with it: session titles, project names,
+  status, messages.
+- When a device is trusted, Pitwall wraps the content key for that device's public key and sends the wrapped copy
+  through the server. Only that device can unwrap it.
+- When a device is removed, Pitwall makes a new content key and gives it to the remaining devices. The removed
+  device can't read anything sent after that.
+- The server sees: that a computer is online, how many sessions and messages there are, their sizes and times. It
+  doesn't see names or text.
+
+### Push notifications
+
+The server can't write a notification, since it can't read. Pitwall sends web push itself: a trusted device hands
+its push address to Pitwall (encrypted, through the server), and Pitwall posts the notification to Apple's push
+service directly. Pitwall is always running when a session finishes or needs you, so nothing is lost by this, and
+the notification can quote the session's title and the request.
 
 ## Commands
 
@@ -155,19 +175,15 @@ or environment variables, archiving, adding folders, linking or trusting devices
 
 | If | Then |
 |---|---|
-| Someone gets into your account | They can read chats shared while Remote was on. They can't act: their browser isn't trusted, and trusting needs you at the computer. |
-| The server or its database is broken into | The same: reading, no acting. Commands need a device's signature and the server holds no device keys. |
+| Someone gets into your account | They see the names of your computers and nothing else. Their browser isn't trusted, and trusting needs you at the computer. |
+| The server or its database is broken into | They get encrypted chats they can't read, and can't act. Commands need a device's signature and the server holds no device keys. |
 | The server shows your phone a fake computer key during trust | The two codes don't match, and you don't approve. |
 | Your trusted phone is stolen, locked | Nothing. |
 | Your trusted phone is stolen, unlocked | Messages can be sent until you remove the phone in Pitwall or turn Remote off. Approvals still need Face ID. |
 | A command is copied on the way and sent again | Refused: the number was already used. |
 | An agent's reply contains HTML or a script | The website shows replies as text or cleaned Markdown, under a strict content security policy. |
 | A session runs in bypass mode | A message from a trusted device runs without further questions, as it does at the desk. Pitwall can leave bypass sessions read-only for Remote (a setting, on by default). |
-| The website's own code is tampered with | It could misuse a trusted device's key while that page is open. This is the limit of a website compared with an app. The Face ID step on approvals and the activity list are the guards. |
-
-One further step is possible later: **private mode**, where Pitwall encrypts chats so that only trusted devices can
-read them and the server stores text it can't read. The cost: a browser that is only signed in sees nothing, and
-push notifications can't quote the reply.
+| The website's own code is tampered with (someone breaks into the server and changes it) | It could read chats and misuse a trusted device's key while that page is open on the device. This is the limit of a website compared with an app. The Face ID step on approvals and the activity list are the guards. Keeping the server patched and reachable only by SSH key matters for this reason. |
 
 Known risk to test early: iOS can clear a website's storage if the site isn't used for a while, which would drop
 the device key. A site added to the Home Screen is treated better. Losing the key only means approving the device
@@ -175,27 +191,34 @@ again.
 
 ## The server
 
-Small on purpose. What it stores:
+A small Hetzner cloud machine, the smallest size is enough for one person.
+
+- **One program:** a Node service (TypeScript, so it can share message types with Pitwall) that serves the website,
+  holds the WebSocket connections and stores data in SQLite on the machine's disk.
+- **HTTPS:** Caddy in front, which gets and renews the certificate by itself. This needs a domain name.
+- **One owner:** on first start the service prints a one-time setup link. Opening it registers your passkey. After
+  that, registration is closed for good. There is no sign-up page to attack.
+- **Upkeep, which is yours with a server of your own:**
+  - Automatic security updates for the system (`unattended-upgrades`).
+  - Firewall: only ports 80 and 443 open to the world; SSH by key only, best limited to your own addresses or
+    Tailscale.
+  - Deploys by a script or a small GitHub Action.
+  - Backups aren't needed. Everything on it can be sent again by turning Remote off and on.
+- **If the server is down,** Pitwall keeps trying to reconnect and the website doesn't load. Nothing on the
+  computers is affected.
+
+What it stores:
 
 | Table | Holds |
 |---|---|
-| accounts, passkeys | Who you are |
-| computers | Name, platform, public key, online or not, last seen |
-| sessions | What the snapshot gives, per computer |
-| messages | Session, order number, who, kind, text, time |
-| devices | Name, public key, last seen (for display; trust itself lives on the computers) |
+| owner, passkeys | Who you are |
+| computers | Public key, online or not, last seen; name (the one thing kept readable, for the untrusted screen) |
+| sessions, messages | Encrypted blobs with an order number and a time |
+| devices | Public keys, last seen; wrapped content keys waiting to be picked up |
 | commands | Signed notes waiting to be picked up, deleted once done or after a minute |
-| push subscriptions | Where to send web push |
 
-Two reasonable ways to build it:
-
-- **Cloudflare Workers with Durable Objects:** one small object per account holds the live connections and passes
-  messages. Cheap, nothing to patch, good at many idle WebSockets.
-- **Supabase:** Postgres with row-level rules and live updates. Familiar if you already use it. To check: its
-  passkey support, and whether a long-lived connection from Pitwall fits its live-updates limits.
-
-For one user, either costs little or nothing a month. I'd pick Cloudflare for the WebSocket side unless staying on
-one platform you already know matters more.
+Compared with Cloudflare or Supabase: more upkeep, but one plain program you fully control, no platform limits on
+long-lived connections, and a fixed small monthly price.
 
 ## What it looks like
 
@@ -207,23 +230,19 @@ device?" dialog, and a one-page security summary.
 
 | Step | What you get | Rough effort |
 |---|---|---|
-| 1 | Server, sign-in, link a computer, the Remote switch with auto-off, session list and Claude chats on the website. Read-only. | 2.5 weeks |
-| 2 | Web push for "needs you" and "finished". Trusted devices. Send a message. Remote activity list. | 1.5 weeks |
+| 1 | The Hetzner server, sign-in, link a computer, the Remote switch with auto-off, trusted devices, encrypted session list and Claude chats on the website. Read-only. | 3 weeks |
+| 2 | Web push from Pitwall for "needs you" and "finished". Send a message. Remote activity list. | 1.5 weeks |
 | 3 | Answer permissions and questions, with Face ID. Codex chats. | 1.5 weeks |
-| 4 | Start sessions. Private mode. | later |
+| 4 | Start sessions. | later |
 
-Step 1 is safe by construction: nothing in it can change anything on a computer.
+Trusted devices move into step 1, because reading needs them. Step 1 is still safe by construction: nothing in it
+can change anything on a computer.
 
 ## Open questions
 
-1. Is this for you alone or for every Pitwall user? For others it needs sign-up, limits per account, deletion on
-   request and a privacy page, and the server becomes something you operate for them.
-2. Cloudflare or Supabase for the server?
-3. Should a browser that is only signed in be able to read chats (as designed), or should reading also need a
-   trusted device (private mode from the start)?
-4. Should bypass sessions accept messages from Remote, or be read-only there?
-5. How long should chats stay on the server while Remote is on: the last 500 messages per session, or less?
-6. Is one line per tool use enough on the phone, or do you want to see command output and diffs too? That is much
+1. Should bypass sessions accept messages from Remote, or be read-only there?
+2. How long should chats stay on the server while Remote is on: the last 500 messages per session, or less?
+3. Is one line per tool use enough on the phone, or do you want to see command output and diffs too? That is much
    more data, and more of your code on the server.
-7. Auto-off default: 8 hours, or something else?
-8. A domain name for the site.
+4. Auto-off default: 8 hours, or something else?
+5. A domain name for the site.
