@@ -154,9 +154,10 @@ export class Db {
     return this.all('SELECT 1 FROM sessions WHERE computer = ? AND id = ?', computer, session).length > 0
   }
 
-  /** Adds messages and keeps only the newest HISTORY_LIMIT of the session. */
-  addMessages(computer: string, session: string, items: SealedMessage[]): void {
+  /** Adds messages (`reset`: in place of those held) and keeps only the newest HISTORY_LIMIT of the session. */
+  addMessages(computer: string, session: string, items: SealedMessage[], reset = false): void {
     this.tx(() => {
+      if (reset) this.run('DELETE FROM messages WHERE computer = ? AND session = ?', computer, session)
       for (const m of items) {
         this.run('INSERT OR REPLACE INTO messages (computer, session, seq, at, sealed) VALUES (?, ?, ?, ?, ?)', computer, session, m.seq, m.at, m.sealed)
       }

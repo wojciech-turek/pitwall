@@ -1,0 +1,290 @@
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { unseal } from '@shared/remote/crypto'
+import { messageContext } from '@shared/remote/protocol'
+import type { AppSnapshot, SessionView } from '@shared/types'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import type { RemoteServer } from '../../remote/server/src/app'
+import { normalizeServerUrl, RemoteService, type RemoteDeps } from '../../src/main/remote/service'
+import { ownerPost, startServer, TestDevice, until } from './helpers'
+
+const line = (type: 'user' | 'assistant', text: string): string =>
+  `${JSON.stringify({ type, timestamp: '2026-12-28T10:00:00.000Z', message: { content: type === 'user' ? text : [{ type: 'text', text }] } })}\n`
+
+let dir: string
+let remote: RemoteServer
+let base: string
+let url: string
+let snap: AppSnapshot
+let snapListeners: Set<() => void>
+let services: RemoteService[]
+let opened: string[]
+let transcript: string
+
+function session(id: string, title: string, extra: Partial<SessionView> = {}): SessionView {
+  return {
+    id, subProjectId: 'sp_1', title, slug: id, claudeSessionId: `claude-${id}`, cwd: '/work', branchCreatedByPitwall: false,
+    createdAt: 1000, lastViewedAt: 0, status: 'read', branch: 'main', ...extra
+  }
+}
+
+function setSnapshot(sessions: SessionView[]): void {
+  snap = { ...snap, sessions }
+  for (const cb of [...snapListeners]) cb()
+}
+
+function makeService(extra: Partial<RemoteDeps> = {}): RemoteService {
+  const s = new RemoteService({
+    file: join(dir, 'remote.json'),
+    secrets: { protect: (t) => `protected:${t}`, reveal: (t) => t.replace(/^protected:/, '') },
+    snapshot: () => snap,
+    onSnapshot: (cb) => { snapListeners.add(cb); return () => { snapListeners.delete(cb) } },
+    transcriptOf: async (v) => (v.id === 's_1' ? transcript : null),
+    openExternal: (u) => { opened.push(u) },
+    hostName: 'Test Mac', pollMs: 100,
+    ...extra
+  })
+  services.push(s)
+  return s
+}
+
+/** Links the service to the server the way the owner would: by confirming the code on the website. */
+async function linkAndTurnOn(s: RemoteService): Promise<string> {
+  await s.link(url, 'Studio Mac')
+  const code = s.view().linking!.code
+  expect(opened.at(-1)).toBe(`${url}/link?code=${code}`)
+  expect((await ownerPost(base, '/api/link/confirm', { code })).status).toBe(200)
+  await until('linked', () => s.view().linked)
+  await s.setOn(true, 'never')
+  await until('online', () => s.view().connection === 'online')
+  return remote.db.computers()[0].id
+}
+
+async function trust(s: RemoteService, device: TestDevice, computer: string): Promise<void> {
+  const code = await device.askTrust(computer)
+  const req = await until('trust request', () => s.view().trustRequest)
+  expect(req).toMatchObject({ label: 'iPhone · Safari', code })
+  await s.answerTrust(req.id, true)
+  expect(await device.trusted(computer)).toBe(true)
+}
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'pitwall-remote-service-'))
+  ;({ remote, base, url } = await startServer(join(dir, 'server.db')))
+  snapListeners = new Set()
+  services = []
+  opened = []
+  transcript = join(dir, 'transcript.jsonl')
+  await writeFile(transcript, line('user', 'fix the login') + line('assistant', 'Done. The login works.'))
+  snap = {
+    projects: [{ id: 'p_1', name: 'shop', identity: { sshKeyPath: '', ghAccount: '', gitName: '', gitEmail: '' }, extraEnv: [], createdAt: 1 }],
+    subProjects: [{ id: 'sp_1', projectId: 'p_1', name: 'shop-api', path: '/work', kind: 'repo', createdAt: 1 }],
+    sessions: [session('s_1', 'Fix login', { status: 'unread', lastMessage: 'Done. The login works.' }), session('s_2', 'Second')],
+    archived: [], settings: { ...DEFAULT_SETTINGS }
+  }
+})
+
+afterEach(async () => {
+  for (const s of services) s.dispose()
+  await remote.close()
+  await rm(dir, { recursive: true, force: true })
+})
+
+describe('server address', () => {
+  it('takes a host name or an https address, and http only for this machine', () => {
+    expect(normalizeServerUrl(' remote.example.com/ ')).toBe('https://remote.example.com')
+    expect(normalizeServerUrl('https://remote.example.com/x?y')).toBe('https://remote.example.com')
+    expect(normalizeServerUrl('http://127.0.0.1:8787')).toBe('http://127.0.0.1:8787')
+    expect(() => normalizeServerUrl('http://remote.example.com')).toThrow(/https/)
+    expect(() => normalizeServerUrl('::')).toThrow()
+  })
+})
+
+describe('remote service', () => {
+  it('does nothing and connects nowhere until it is linked and turned on', async () => {
+    const s = makeService()
+    await s.start()
+    expect(s.view()).toMatchObject({ linked: false, on: false, connection: 'off', devices: [], computerName: 'Test Mac' })
+    await expect(s.setOn(true)).rejects.toThrow(/Link/)
+    await expect(s.link('http://remote.example.com', '')).rejects.toThrow(/https/)
+    expect(remote.db.computers()).toEqual([])
+  })
+
+  it('links, and a device it approves reads the sessions and chats; nobody else can', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    expect(s.view()).toMatchObject({ linked: true, on: true, onUntil: null, computerName: 'Studio Mac', linking: null })
+    // The private key and the content key are stored protected, never as they are.
+    const saved = JSON.parse(await readFile(join(dir, 'remote.json'), 'utf8')) as { computer: { privateKey: string; contentKey: string } }
+    expect(saved.computer.privateKey).toMatch(/^protected:/)
+    expect(saved.computer.contentKey).toMatch(/^protected:/)
+
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    expect(s.view().devices).toMatchObject([{ id: device.id, label: 'iPhone · Safari' }])
+    expect(s.view().trustRequest).toBeNull()
+
+    const sessions = await device.sessions(computer)
+    expect(sessions.map((x) => x.title).sort()).toEqual(['Fix login', 'Second'])
+    expect(sessions.find((x) => x.id === 's_1')).toMatchObject({ project: 'shop', folder: 'shop-api', branch: 'main', status: 'unread', agent: 'claude', lastMessage: 'Done. The login works.' })
+    await s.idle()
+    await until('messages on the server', () => remote.db.stored(computer).s_1 === 1)
+    expect((await device.history(computer, 's_1')).map((m) => [m.seq, m.role, m.text])).toEqual([[0, 'user', 'fix the login'], [1, 'assistant', 'Done. The login works.']])
+
+    // A second device, signed in but never approved, gets nothing.
+    const stranger = await TestDevice.create(base, 'Stranger')
+    stranger.peer.send({ t: 'list', computer })
+    expect(await stranger.peer.none('sessions')).toBe(true)
+    // And nothing readable is on the server.
+    const stored = JSON.stringify([remote.db.sessions(computer), remote.db.history(computer, 's_1', undefined, 10)])
+    expect(stored).not.toMatch(/Fix login|login works|shop/)
+  })
+
+  it('sends new messages and status changes as they happen, and picks up where it stopped after a restart', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    await until('first upload', () => remote.db.stored(computer).s_1 === 1)
+
+    await appendFile(transcript, line('user', 'now the logout'))
+    setSnapshot([session('s_1', 'Fix login', { status: 'working' }), session('s_2', 'Second')])
+    const live = await until('live message', () => device.peer.got.find((m) => m.t === 'messages' && !m.req && m.items.some((i) => i.seq === 2)))
+    expect(live).toMatchObject({ session: 's_1' })
+    await until('status', async () => (await device.sessions(computer)).find((x) => x.id === 's_1')?.status === 'working')
+
+    // While working, the transcript is read every few seconds without any other signal.
+    await appendFile(transcript, line('assistant', 'Logout fixed.'))
+    await until('polled message', () => remote.db.stored(computer).s_1 === 3)
+
+    // Pitwall quits and starts again: nothing is uploaded twice.
+    s.dispose()
+    await until('offline', () => !remote.db.computers().length || device.peer.got.some((m) => m.t === 'computers' && !m.computers[0].online))
+    await appendFile(transcript, line('user', 'while you were away'))
+    const again = makeService()
+    await again.start()
+    await until('online again', () => again.view().connection === 'online')
+    await until('caught up', () => remote.db.stored(computer).s_1 === 4)
+    expect((await device.history(computer, 's_1')).map((m) => m.text)).toEqual(['fix the login', 'Done. The login works.', 'now the logout', 'Logout fixed.', 'while you were away'])
+    expect(again.view().devices.length).toBe(1) // still trusted
+
+    // An archived session leaves the server with its messages.
+    setSnapshot([session('s_2', 'Second')])
+    await until('s_1 gone', () => remote.db.sessions(computer).length === 1)
+    expect(remote.db.stored(computer)).toEqual({})
+  })
+
+  it('refuses a device whose code was not approved, and a request that does not match its promise', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await device.askTrust(computer)
+    const req = await until('trust request', () => s.view().trustRequest)
+    await s.answerTrust(req.id, false)
+    expect(await device.trusted(computer)).toBe(false)
+    expect(s.view().devices).toEqual([])
+
+    // A card swapped after the promise was made never reaches the person.
+    const cheat = await TestDevice.create(base, 'Cheat')
+    cheat.peer.send({ t: 'to-computer', computer, msg: { t: 'trust-hello', commit: 'promise-of-something-else' } })
+    await cheat.peer.next('from-computer')
+    cheat.peer.send({ t: 'to-computer', computer, msg: { t: 'trust-reveal', card: cheat.card, nonce: 'n' } })
+    const done = (await cheat.peer.next('from-computer')).msg
+    expect(done).toMatchObject({ t: 'trust-done', ok: false })
+    expect(s.view().trustRequest).toBeNull()
+  })
+
+  it('removing a device locks it out at once and seals everything again with a new key', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const phone = await TestDevice.create(base)
+    await trust(s, phone, computer)
+    const laptop = await TestDevice.create(base)
+    await trust(s, laptop, computer)
+    await until('first upload', () => remote.db.stored(computer).s_1 === 1)
+    const oldKey = phone.keys.get(computer)!
+    const before = remote.db.history(computer, 's_1', undefined, 10).items[0].sealed
+
+    laptop.peer.got = laptop.peer.got.filter((m) => m.t !== 'grant') // those were for the old key
+    await s.removeDevice(phone.id)
+    expect(s.view().devices.map((d) => d.id)).toEqual([laptop.id])
+    await until('phone told', () => phone.peer.got.some((m) => m.t === 'grant' && m.grant === null))
+    phone.peer.send({ t: 'list', computer })
+    expect(await phone.peer.none('sessions')).toBe(true)
+
+    // The laptop gets the new key and still reads; what the server holds no longer opens with the old key.
+    const grant = await until('new grant', () => laptop.peer.got.find((m) => m.t === 'grant' && m.grant !== null))
+    if (grant.t === 'grant' && grant.grant) await laptop.accept(computer, grant.grant)
+    await s.idle()
+    await until('sealed again', () => { const h = remote.db.history(computer, 's_1', undefined, 10).items; return h.length === 2 && h[0].sealed !== before })
+    expect((await laptop.history(computer, 's_1')).map((m) => m.text)).toEqual(['fix the login', 'Done. The login works.'])
+    const now = remote.db.history(computer, 's_1', undefined, 10).items[0]
+    await expect(unseal(oldKey, messageContext(computer, 's_1', now.seq), now.sealed)).rejects.toThrow()
+  })
+
+  it('turning Remote off disconnects and deletes the chats from the server, unless told to keep them', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    await until('uploaded', () => remote.db.stored(computer).s_1 === 1)
+    await s.setOn(false)
+    expect(s.view()).toMatchObject({ on: false })
+    await until('wiped and offline', () => remote.db.sessions(computer).length === 0 && s.view().connection === 'off')
+    expect(remote.db.computer(computer)).toBeDefined() // still linked
+
+    await s.setDeleteOnOff(false)
+    await s.setOn(true)
+    await until('uploaded again', () => remote.db.stored(computer).s_1 !== undefined)
+    await s.setOn(false)
+    await until('offline', () => s.view().connection === 'off')
+    await new Promise((done) => setTimeout(done, 100))
+    expect(remote.db.sessions(computer).length).toBe(2)
+  })
+
+  it('turns itself off when its time is up, also when that passed while Pitwall was closed', async () => {
+    let now = 1_000_000
+    const s = makeService({ now: () => now })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    await s.setOn(true, '8h')
+    expect(s.view().onUntil).toBe(now + 8 * 3_600_000)
+    await until('uploaded', () => remote.db.stored(computer).s_1 === 1)
+    s.dispose()
+
+    now += 9 * 3_600_000
+    const later = makeService({ now: () => now })
+    await later.start()
+    expect(later.view()).toMatchObject({ on: false, onUntil: null, autoOff: '8h' })
+    // It still connects once, briefly, to delete what it left on the server.
+    await until('wiped', () => remote.db.sessions(computer).length === 0)
+    await until('off', () => later.view().connection === 'off')
+  })
+
+  it('unlinking deletes the computer from the server and the keys here', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    await s.setOn(false)
+    await until('off', () => s.view().connection === 'off')
+    await s.unlink()
+    expect(s.view()).toMatchObject({ linked: false, on: false, devices: [] })
+    expect(remote.db.computer(computer)).toBeUndefined()
+    expect(JSON.parse(await readFile(join(dir, 'remote.json'), 'utf8'))).not.toHaveProperty('computer')
+  })
+
+  it('says so when the server no longer knows this computer, and stops trying', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    await ownerPost(base, '/api/computers/remove', { computer })
+    await until('told', () => s.view().error)
+    expect(s.view()).toMatchObject({ on: false, connection: 'off' })
+    expect(s.view().error).toMatch(/no longer has this computer/)
+  })
+})

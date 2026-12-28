@@ -432,8 +432,8 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
             if (!isId(m.session) || !Array.isArray(m.items) || m.items.length > HISTORY_LIMIT || !m.items.every(validMessage)) return
             if (!db.hasSession(computer, m.session)) return
             const items = m.items.map((x) => ({ seq: x.seq, at: x.at, sealed: x.sealed }))
-            db.addMessages(computer, m.session, items)
-            fanOut(computer, { t: 'messages', computer, session: m.session, items })
+            db.addMessages(computer, m.session, items, m.reset === true)
+            fanOut(computer, { t: 'messages', computer, session: m.session, items, ...(m.reset === true ? { reset: true } : {}) })
             break
           }
           case 'grants': {

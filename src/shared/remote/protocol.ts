@@ -82,7 +82,8 @@ export type ComputerToServer =
   /** Every shared session; the server deletes any other session of this computer, with its messages. */
   | { t: 'sessions'; sessions: SealedSession[] }
   | { t: 'session'; session: SealedSession }
-  | { t: 'messages'; session: string; items: SealedMessage[] }
+  /** `reset`: these replace whatever the server holds for the session. */
+  | { t: 'messages'; session: string; items: SealedMessage[]; reset?: boolean }
   /** The devices this computer trusts. Only they are given its sealed sessions and messages. */
   | { t: 'grants'; grants: KeyGrant[] }
   | { t: 'to-device'; conn: string; msg: ComputerToDevice }
@@ -105,8 +106,8 @@ export type ServerToBrowser =
   | { t: 'grant'; computer: string; grant: KeyGrant | null }
   | { t: 'sessions'; computer: string; sessions: SealedSession[] }
   | { t: 'session'; computer: string; session: SealedSession }
-  /** New messages as they arrive (no `req`), or the answer to `history` (`more`: older ones exist). */
-  | { t: 'messages'; computer: string; session: string; items: SealedMessage[]; req?: number; more?: boolean }
+  /** New messages as they arrive (no `req`; `reset`: they replace the chat), or the answer to `history` (`more`: older ones exist). */
+  | { t: 'messages'; computer: string; session: string; items: SealedMessage[]; req?: number; more?: boolean; reset?: boolean }
   | { t: 'wiped'; computer: string }
   | { t: 'from-computer'; computer: string; msg: ComputerToDevice }
   | { t: 'error'; message: string; req?: number }

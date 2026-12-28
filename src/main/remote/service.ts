@@ -1,0 +1,647 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import {
+  b64, deviceIdOf, exportContentKey, exportPrivate, exportPublic, generateSigningKey, importContentKey, importSigningPrivate, newContentKey,
+  randomBytes, seal, sign, trustCode, trustCommit, wrapContentKey, type DeviceCard
+} from '@shared/remote/crypto'
+import {
+  computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, sessionContext,
+  type ComputerToDevice, type ComputerToServer, type DeviceToComputer, type KeyGrant, type LinkPoll, type LinkStarted,
+  type RemoteMessage, type RemoteSession, type SealedMessage, type ServerToComputer
+} from '@shared/remote/protocol'
+import { AUTO_OFF_MS, type AutoOff, type RemoteView } from '@shared/remote/view'
+import type { AppSnapshot, SessionView } from '@shared/types'
+import { readNew, type ReadMark } from './transcript'
+
+/**
+ * Pitwall Remote on this computer: links it to a Remote server, and while Remote is on keeps one outbound connection
+ * over which it uploads the session list and each session's chat, sealed with a key the server never has. A device
+ * gets that key only when the person at this computer approves it here.
+ *
+ * While Remote is off there is no connection, nothing is read for upload and nothing can arrive.
+ */
+
+/** Keeps a secret readable only on this computer (Electron's safeStorage: Keychain on macOS, DPAPI on Windows). */
+export interface Secrets { protect(text: string): string; reveal(text: string): string }
+
+export interface RemoteDeps {
+  /** Where the service keeps its state (the server, this computer's keys, trusted devices). */
+  file: string
+  secrets: Secrets
+  snapshot: () => AppSnapshot
+  onSnapshot: (cb: () => void) => () => void
+  /** A session's agent did something: its transcript has probably grown. */
+  onSessionActivity?: (cb: (sessionId: string) => void) => () => void
+  /** The transcript of the session's current conversation, if it has one yet. */
+  transcriptOf: (session: SessionView) => Promise<string | null>
+  openExternal: (url: string) => void
+  hostName: string
+  log?: (line: string) => void
+  /** Test seams. */
+  now?: () => number
+  pollMs?: number
+}
+
+interface TrustedDevice { id: string; signPublic: string; agreementPublic: string; label: string; addedAt: number }
+interface Upload extends ReadMark { seq: number }
+interface Computer { id: string; name: string; publicKey: string; privateKey: string; contentKey: string }
+interface RemoteFile {
+  version: 1
+  serverUrl: string
+  computer?: Computer
+  devices: TrustedDevice[]
+  on: boolean
+  onUntil: number | null
+  autoOff: AutoOff
+  deleteOnOff: boolean
+  /** The server still holds chats that must go (Remote was turned off, or the content key changed, while offline). */
+  pendingWipe?: boolean
+  /** How far each session's transcript has been uploaded, and the next order number. */
+  uploads: Record<string, Upload>
+}
+
+const EMPTY: RemoteFile = { version: 1, serverUrl: '', devices: [], on: false, onUntil: null, autoOff: '8h', deleteOnOff: true, uploads: {} }
+const BATCH_BYTES = 300 * 1024
+const BATCH_ITEMS = 50
+const TRUST_WAIT_MS = 3 * 60_000
+const LABEL_MAX = 60
+
+const oneLine = (s: string | undefined, max: number): string | undefined => {
+  if (!s) return undefined
+  const line = s.replace(/\s+/g, ' ').trim()
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line || undefined
+}
+
+/** https://host (no path); http only for this machine, where tests and a local server run. */
+export function normalizeServerUrl(input: string): string {
+  const text = input.trim()
+  let url: URL
+  try { url = new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`) } catch { throw new Error('That is not a web address.') }
+  const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1'
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('The address must start with https://')
+  return url.origin
+}
+
+/** One session as the website lists it. */
+export function remoteSession(s: SessionView, snap: AppSnapshot): RemoteSession {
+  const sp = snap.subProjects.find((x) => x.id === s.subProjectId)
+  const project = sp && snap.projects.find((p) => p.id === sp.projectId)
+  return {
+    id: s.id, title: s.title, project: project?.name ?? '', folder: sp?.name ?? '', branch: s.liveBranch ?? s.branch,
+    status: s.status, needsInput: s.needsInput, agent: 'claude',
+    pr: s.pr && { number: s.pr.number, state: s.pr.state, checks: s.pr.checks, url: s.pr.url },
+    diff: s.diffStat, createdAt: s.createdAt, lastActivityAt: s.lastActivityAt, lastMessage: oneLine(s.lastMessage, 200),
+    bypass: s.bypassPermissions || undefined, limitHit: s.limitHit || undefined, pinned: s.pinned || undefined
+  }
+}
+
+export class RemoteService {
+  private state: RemoteFile = structuredClone(EMPTY)
+  private signKey: CryptoKey | null = null
+  private contentKey: CryptoKey | null = null
+  private ws: WebSocket | null = null
+  private ready = false
+  private connection: RemoteView['connection'] = 'off'
+  private error: string | undefined
+  private linking: (RemoteView['linking'] & { link: string; secret: string; cancelled?: boolean }) | null = null
+  private trust: { conn: string; commit: string; nonce: string; card?: DeviceCard; code?: string; timer: NodeJS.Timeout } | null = null
+  private listeners = new Set<(v: RemoteView) => void>()
+  private retry = 0
+  private retryTimer: NodeJS.Timeout | null = null
+  private offTimer: NodeJS.Timeout | null = null
+  private pollTimer: NodeJS.Timeout | null = null
+  private pingTimer: NodeJS.Timeout | null = null
+  private flushTimer: NodeJS.Timeout | null = null
+  private saveChain: Promise<unknown> = Promise.resolve()
+  /** Uploads run one at a time, in order. */
+  private work: Promise<unknown> = Promise.resolve()
+  private sent = new Map<string, string>() // session id -> what the server has of it (as JSON, before sealing)
+  private dirty = new Set<string>()
+  private unsubs: (() => void)[] = []
+  private disposed = false
+  private unlinking = false
+
+  constructor(private readonly d: RemoteDeps) {}
+
+  private now(): number { return this.d.now?.() ?? Date.now() }
+  private log(line: string): void { this.d.log?.(`[remote] ${line}`) }
+
+  // ---- State ----
+
+  async start(): Promise<void> {
+    try {
+      const raw = JSON.parse(await readFile(this.d.file, 'utf8')) as Partial<RemoteFile>
+      this.state = { ...structuredClone(EMPTY), ...raw, devices: raw.devices ?? [], uploads: raw.uploads ?? {} }
+    } catch { /* no file yet */ }
+    const c = this.state.computer
+    if (c) {
+      try {
+        this.signKey = await importSigningPrivate(this.d.secrets.reveal(c.privateKey))
+        this.contentKey = await importContentKey(this.d.secrets.reveal(c.contentKey))
+      } catch (e) {
+        // The keychain no longer opens them (the data folder was copied to another computer): link again.
+        this.log(`keys unreadable: ${String(e)}`)
+        this.state.computer = undefined
+        this.state.devices = []
+        this.state.on = false
+      }
+    }
+    this.unsubs.push(this.d.onSnapshot(() => this.scheduleFlush()))
+    if (this.d.onSessionActivity) this.unsubs.push(this.d.onSessionActivity((id) => this.poke(id)))
+    // Agents write between hook events too: look at working sessions' transcripts every few seconds.
+    this.pollTimer = setInterval(() => {
+      if (!this.ready) return
+      for (const s of this.d.snapshot().sessions) if (s.status === 'working') this.poke(s.id)
+    }, this.d.pollMs ?? 3000)
+    if (this.state.on && this.state.onUntil !== null && this.state.onUntil <= this.now()) await this.turnOff()
+    else if (this.state.on) { this.armOffTimer(); this.connect() }
+    else if (this.state.pendingWipe) this.connect()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    for (const u of this.unsubs.splice(0)) u()
+    for (const t of [this.retryTimer, this.offTimer, this.pollTimer, this.pingTimer, this.flushTimer, this.trust?.timer]) if (t) clearTimeout(t)
+    if (this.linking) this.linking.cancelled = true
+    this.closeSocket()
+  }
+
+  private save(): Promise<void> {
+    const text = JSON.stringify(this.state, null, 2)
+    const run = async (): Promise<void> => {
+      await mkdir(dirname(this.d.file), { recursive: true })
+      await writeFile(`${this.d.file}.tmp`, text, { mode: 0o600 })
+      await rename(`${this.d.file}.tmp`, this.d.file)
+    }
+    const r = this.saveChain.then(run)
+    this.saveChain = r.catch((e: unknown) => this.log(`couldn't save: ${String(e)}`))
+    return r
+  }
+
+  view(): RemoteView {
+    const s = this.state
+    return {
+      serverUrl: s.serverUrl, linked: !!s.computer, computerName: s.computer?.name ?? this.d.hostName,
+      linking: this.linking && { code: this.linking.code, url: this.linking.url, expiresAt: this.linking.expiresAt },
+      on: s.on, onUntil: s.onUntil, autoOff: s.autoOff, deleteOnOff: s.deleteOnOff,
+      connection: this.connection, error: this.error,
+      devices: s.devices.map((d) => ({ id: d.id, label: d.label, addedAt: d.addedAt })),
+      trustRequest: this.trust?.card && this.trust.code ? { id: this.trust.conn, label: this.trust.card.label, code: this.trust.code } : null
+    }
+  }
+
+  onChange(cb: (v: RemoteView) => void): () => void {
+    this.listeners.add(cb)
+    return () => { this.listeners.delete(cb) }
+  }
+
+  private changed(): void {
+    const v = this.view()
+    for (const cb of [...this.listeners]) { try { cb(v) } catch { /* a listener's error is its own */ } }
+  }
+
+  // ---- Linking ----
+
+  /** Starts linking this computer to the server at `serverUrl`: shows a code and opens the website to confirm it. */
+  async link(serverUrl: string, name: string): Promise<void> {
+    if (this.state.computer) throw new Error('This computer is already linked. Unlink it first.')
+    const origin = normalizeServerUrl(serverUrl)
+    const computerName = name.trim().slice(0, 80) || this.d.hostName
+    if (this.linking) this.linking.cancelled = true
+    const keys = await generateSigningKey(true)
+    const publicKey = await exportPublic(keys.publicKey)
+    let started: LinkStarted
+    try {
+      const r = await fetch(`${origin}/api/link/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: computerName, publicKey }) })
+      const json = await r.json() as LinkStarted & { error?: string }
+      if (!r.ok) throw new Error(json.error ?? `The server answered ${r.status}.`)
+      started = json
+    } catch (e) {
+      throw new Error(e instanceof TypeError ? `Couldn't reach ${origin}. Check the address.` : (e as Error).message)
+    }
+    const mine = { code: started.code, url: `${origin}/link?code=${encodeURIComponent(started.code)}`, expiresAt: started.expiresAt, link: started.link, secret: started.secret, cancelled: false as boolean }
+    this.linking = mine
+    this.state.serverUrl = origin
+    this.error = undefined
+    this.changed()
+    this.d.openExternal(mine.url)
+    void (async () => {
+      while (!mine.cancelled && !this.disposed && this.now() < mine.expiresAt) {
+        await new Promise((done) => setTimeout(done, this.d.pollMs ? Math.min(this.d.pollMs, 1500) : 1500))
+        if (mine.cancelled || this.disposed) return
+        let poll: LinkPoll
+        try {
+          poll = await (await fetch(`${origin}/api/link/poll?link=${mine.link}&secret=${mine.secret}`)).json() as LinkPoll
+        } catch {
+          continue // the server is unreachable for a moment
+        }
+        if (poll.status === 'waiting') continue
+        if (poll.status === 'linked') {
+          const content = await newContentKey()
+          this.signKey = await importSigningPrivate(await exportPrivate(keys.privateKey))
+          this.contentKey = content
+          this.state.computer = {
+            id: poll.computer, name: computerName, publicKey,
+            privateKey: this.d.secrets.protect(await exportPrivate(keys.privateKey)),
+            contentKey: this.d.secrets.protect(await exportContentKey(content))
+          }
+          this.state.devices = []
+          this.state.uploads = {}
+          await this.save()
+        }
+        break
+      }
+      if (this.linking === mine) {
+        this.linking = null
+        if (!this.state.computer && !mine.cancelled) this.error = 'The code ran out before it was confirmed. Try again.'
+        this.changed()
+      }
+    })()
+  }
+
+  cancelLink(): void {
+    if (!this.linking) return
+    this.linking.cancelled = true
+    this.linking = null
+    this.changed()
+  }
+
+  /** Forgets the link: the server deletes this computer and everything it stored; the keys here are deleted. */
+  async unlink(): Promise<void> {
+    if (!this.state.computer) return
+    // Tell the server, connecting for that if need be. If it can't be reached in 5 s, the link is forgotten here all
+    // the same; what the server still holds is sealed, and can be removed on the website.
+    this.unlinking = true
+    if (this.ready) this.send({ t: 'unlink' })
+    else this.connect()
+    const until = Date.now() + 5000
+    while (this.ws && Date.now() < until) await new Promise((done) => setTimeout(done, 50))
+    this.closeSocket()
+    this.unlinking = false
+    this.state = { ...structuredClone(EMPTY), serverUrl: this.state.serverUrl, autoOff: this.state.autoOff, deleteOnOff: this.state.deleteOnOff }
+    this.signKey = this.contentKey = null
+    this.sent.clear()
+    this.connection = 'off'
+    this.error = undefined
+    await this.save()
+    this.changed()
+  }
+
+  // ---- The switch ----
+
+  async setOn(on: boolean, autoOff?: AutoOff): Promise<void> {
+    if (autoOff && autoOff in AUTO_OFF_MS) this.state.autoOff = autoOff
+    if (!on) return this.turnOff()
+    if (!this.state.computer) throw new Error('Link this computer first.')
+    const ms = AUTO_OFF_MS[this.state.autoOff]
+    this.state.on = true
+    this.state.onUntil = ms === null ? null : this.now() + ms
+    this.error = undefined
+    await this.save()
+    this.armOffTimer()
+    this.retry = 0
+    this.connect()
+    this.changed()
+  }
+
+  async setDeleteOnOff(v: boolean): Promise<void> {
+    this.state.deleteOnOff = v
+    await this.save()
+    this.changed()
+  }
+
+  private armOffTimer(): void {
+    if (this.offTimer) clearTimeout(this.offTimer)
+    this.offTimer = null
+    if (!this.state.on || this.state.onUntil === null) return
+    // setTimeout can't wait longer than 24.8 days; this is at most a day.
+    this.offTimer = setTimeout(() => { void this.turnOff() }, Math.max(0, this.state.onUntil - this.now()))
+  }
+
+  private async turnOff(): Promise<void> {
+    if (this.offTimer) clearTimeout(this.offTimer)
+    this.offTimer = null
+    const wasOn = this.state.on
+    this.state.on = false
+    this.state.onUntil = null
+    this.dropTrustRequest('Remote was turned off on the computer.')
+    if (wasOn && this.state.deleteOnOff && this.state.computer) {
+      this.state.pendingWipe = true
+      this.state.uploads = {}
+    }
+    await this.save()
+    if (this.state.pendingWipe) {
+      if (this.ready) this.wipeNow()
+      else if (!this.ws) this.connect() // a short connection, only to delete
+    }
+    if (!this.state.pendingWipe) this.closeSocket()
+    if (!this.ws) this.connection = 'off'
+    this.changed()
+  }
+
+  private wipeNow(): void {
+    this.send({ t: 'wipe' })
+    this.sent.clear()
+    this.state.pendingWipe = false
+    void this.save()
+  }
+
+  // ---- The connection ----
+
+  private send(m: ComputerToServer): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false
+    this.ws.send(JSON.stringify(m))
+    return true
+  }
+
+  private closeSocket(): void {
+    const ws = this.ws
+    this.ws = null
+    this.ready = false
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    if (this.pingTimer) clearInterval(this.pingTimer)
+    this.retryTimer = this.pingTimer = null
+    try { ws?.close(1000) } catch { /* already closed */ }
+  }
+
+  private connect(): void {
+    const c = this.state.computer
+    if (this.disposed || this.ws || !c || !this.signKey || !(this.state.on || this.state.pendingWipe || this.unlinking)) return
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    this.connection = this.retry ? 'retrying' : 'connecting'
+    this.changed()
+    const ws = new WebSocket(`${this.state.serverUrl.replace(/^http/, 'ws')}/ws/computer`)
+    this.ws = ws
+    ws.addEventListener('message', (e) => {
+      if (this.ws !== ws) return
+      let m: ServerToComputer
+      try { m = JSON.parse(String(e.data)) as ServerToComputer } catch { return }
+      void this.onServer(m).catch((err: unknown) => this.log(`error: ${String(err)}`))
+    })
+    ws.addEventListener('close', (e) => {
+      if (this.ws !== ws) return
+      this.ws = null
+      this.ready = false
+      if (this.pingTimer) clearInterval(this.pingTimer)
+      this.pingTimer = null
+      this.dropTrustRequest()
+      if (this.unlinking) {
+        this.connection = 'off'
+      } else if (e.code === 4003 || e.code === 4001) {
+        // The server no longer knows this computer (it was removed on the website, or the server was set up anew).
+        this.error = 'The server no longer has this computer. Unlink it here, then link it again.'
+        this.state.on = false
+        this.state.onUntil = null
+        this.state.pendingWipe = false
+        void this.save()
+        this.connection = 'off'
+      } else if (this.state.on || this.state.pendingWipe) {
+        this.connection = 'retrying'
+        this.retryTimer = setTimeout(() => this.connect(), Math.min(30_000, 1000 * 2 ** Math.min(this.retry++, 5)))
+      } else {
+        this.connection = 'off'
+      }
+      this.changed()
+    })
+    ws.addEventListener('error', () => { /* a close follows */ })
+  }
+
+  private async onServer(m: ServerToComputer): Promise<void> {
+    const c = this.state.computer
+    if (!c || !this.signKey) return
+    switch (m.t) {
+      case 'challenge':
+        this.send({ t: 'auth', computer: c.id, signature: await sign(this.signKey, computerAuthFields(c.id, m.nonce)) })
+        break
+      case 'ready': {
+        this.ready = true
+        this.retry = 0
+        this.error = undefined
+        this.pingTimer = setInterval(() => this.send({ t: 'ping' }), 25_000)
+        if (this.unlinking) { this.send({ t: 'unlink' }); return }
+        const wiped = !!this.state.pendingWipe
+        if (wiped) this.wipeNow()
+        if (!this.state.on) { this.closeSocket(); this.connection = 'off'; this.changed(); return }
+        this.connection = 'online'
+        this.changed()
+        const stored = wiped ? {} : m.stored
+        await this.publishGrants()
+        this.sent.clear()
+        await this.flushSessions()
+        for (const s of this.shared()) this.queueUpload(s.id, stored[s.id] ?? -1)
+        break
+      }
+      case 'from-device':
+        await this.onDevice(m.conn, m.msg)
+        break
+      case 'error':
+        this.error = m.message
+        this.changed()
+        break
+      case 'pong':
+    }
+  }
+
+  // ---- Sessions and chats ----
+
+  private shared(): SessionView[] {
+    return this.d.snapshot().sessions
+  }
+
+  private scheduleFlush(): void {
+    if (!this.ready || this.flushTimer) return
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null
+      void this.flushSessions().catch((e: unknown) => this.log(`error: ${String(e)}`))
+    }, 1000)
+  }
+
+  /** Sends what changed in the session list: the whole list when sessions came or went, else the ones that differ. */
+  private async flushSessions(): Promise<void> {
+    const c = this.state.computer
+    const key = this.contentKey
+    if (!this.ready || !c || !key) return
+    const snap = this.d.snapshot()
+    const now = new Map(this.shared().map((s) => [s.id, JSON.stringify(remoteSession(s, snap))]))
+    const sealOne = async (id: string, json: string): Promise<{ id: string; sealed: string }> => ({ id, sealed: await seal(key, sessionContext(c.id, id), json) })
+    const sameSet = now.size === this.sent.size && [...now.keys()].every((id) => this.sent.has(id))
+    if (!sameSet) {
+      if (!this.send({ t: 'sessions', sessions: await Promise.all([...now].map(([id, json]) => sealOne(id, json))) })) return
+      for (const id of Object.keys(this.state.uploads)) if (!now.has(id)) delete this.state.uploads[id]
+      for (const id of now.keys()) if (!this.sent.has(id) && this.sent.size) this.poke(id)
+    } else {
+      for (const [id, json] of now) {
+        if (this.sent.get(id) === json) continue
+        if (!this.send({ t: 'session', session: await sealOne(id, json) })) return
+        this.poke(id)
+      }
+    }
+    this.sent = now
+  }
+
+  /** A session's transcript may have grown: upload what is new, shortly. */
+  private poke(sessionId: string): void {
+    if (!this.ready || this.dirty.has(sessionId)) return
+    this.dirty.add(sessionId)
+    setTimeout(() => {
+      this.dirty.delete(sessionId)
+      this.queueUpload(sessionId, 'live')
+    }, 300)
+  }
+
+  private queueUpload(sessionId: string, stored: number | 'live'): void {
+    this.work = this.work.then(() => this.upload(sessionId, stored)).catch((e: unknown) => this.log(`upload failed: ${String(e)}`))
+  }
+
+  /**
+   * Uploads a session's new messages. `stored` is the last order number the server said it holds (on connecting), or
+   * 'live' while connected. When what the server holds doesn't follow on from what was uploaded, the session's last
+   * FIRST_UPLOAD messages are sent again in place of it.
+   */
+  private async upload(sessionId: string, stored: number | 'live'): Promise<void> {
+    const c = this.state.computer
+    const key = this.contentKey
+    const s = this.shared().find((x) => x.id === sessionId)
+    if (!this.ready || !c || !key || !s) return
+    const file = await this.d.transcriptOf(s)
+    if (!file) return
+    const had = this.state.uploads[sessionId]
+    const follows = !!had && (stored === 'live' || stored === had.seq - 1)
+    const sameFile = follows && had.file === file
+    let read: Awaited<ReturnType<typeof readNew>>
+    try {
+      read = await readNew(file, sameFile ? had : undefined)
+    } catch {
+      return // the transcript isn't there yet
+    }
+    // Anything but more of the same file starts from its recent end: a first upload, a new conversation, a rewritten file.
+    const fresh = !sameFile || read.restarted
+    const messages: RemoteMessage[] = fresh ? read.messages.slice(-FIRST_UPLOAD) : read.messages
+    const reset = !follows || read.restarted
+    let seq = Math.max(had?.seq ?? 0, stored === 'live' ? 0 : stored + 1)
+    if (!messages.length && !reset) { this.state.uploads[sessionId] = { ...read.mark, seq }; return }
+    let batch: SealedMessage[] = []
+    let bytes = 0
+    let first = true
+    const flush = (): boolean => {
+      if (!batch.length && !(first && reset)) return true
+      const ok = this.send({ t: 'messages', session: sessionId, items: batch, ...(first && reset ? { reset: true } : {}) })
+      batch = []
+      bytes = 0
+      first = false
+      return ok
+    }
+    for (const m of messages) {
+      const sealed = await seal(key, messageContext(c.id, sessionId, seq), JSON.stringify(m))
+      batch.push({ seq, at: m.at || this.now(), sealed })
+      seq++
+      bytes += sealed.length
+      if ((bytes > BATCH_BYTES || batch.length >= BATCH_ITEMS) && !flush()) return
+    }
+    if (!flush()) return // the connection went: the next one starts this session again
+    this.state.uploads[sessionId] = { ...read.mark, seq }
+    void this.save()
+  }
+
+  // ---- Trusted devices ----
+
+  private async grantFor(d: TrustedDevice): Promise<KeyGrant> {
+    const c = this.state.computer!
+    const wrapped = await wrapContentKey(this.contentKey!, d.agreementPublic, keyContext(c.id, d.id))
+    return { device: d.id, wrapped, signature: await sign(this.signKey!, keyGrantFields(c.id, d.id, wrapped)) }
+  }
+
+  private async publishGrants(): Promise<void> {
+    if (!this.state.computer || !this.contentKey || !this.signKey) return
+    this.send({ t: 'grants', grants: await Promise.all(this.state.devices.map((d) => this.grantFor(d))) })
+  }
+
+  private toDevice(conn: string, msg: ComputerToDevice): void {
+    this.send({ t: 'to-device', conn, msg })
+  }
+
+  private dropTrustRequest(reason?: string): void {
+    if (!this.trust) return
+    clearTimeout(this.trust.timer)
+    if (reason) this.toDevice(this.trust.conn, { t: 'trust-done', ok: false, reason })
+    this.trust = null
+    this.changed()
+  }
+
+  private async onDevice(conn: string, msg: DeviceToComputer): Promise<void> {
+    const c = this.state.computer
+    if (!c || !this.state.on || !msg || typeof msg !== 'object') return
+    if (msg.t === 'trust-hello') {
+      if (typeof msg.commit !== 'string' || msg.commit.length > 100) return
+      // One request at a time; the person is already looking at a code for the first.
+      if (this.trust?.card && this.trust.conn !== conn) {
+        this.toDevice(conn, { t: 'trust-done', ok: false, reason: 'Another device is being approved on that computer. Try again in a moment.' })
+        return
+      }
+      if (this.trust) clearTimeout(this.trust.timer)
+      const nonce = b64(randomBytes(24))
+      this.trust = { conn, commit: msg.commit, nonce, timer: setTimeout(() => this.dropTrustRequest('Nobody approved it on the computer in time.'), TRUST_WAIT_MS) }
+      this.toDevice(conn, { t: 'trust-reply', computerPublic: c.publicKey, nonce })
+    } else if (msg.t === 'trust-reveal') {
+      const t = this.trust
+      if (!t || t.conn !== conn || t.card) return
+      const card = msg.card
+      const valid = card && typeof card === 'object' && [card.signPublic, card.agreementPublic, card.label, msg.nonce].every((v) => typeof v === 'string' && v.length <= 200)
+      if (!valid || (await trustCommit(card, msg.nonce)) !== t.commit) {
+        this.dropTrustRequest('The request could not be checked.')
+        return
+      }
+      t.card = { signPublic: card.signPublic, agreementPublic: card.agreementPublic, label: card.label.replace(/[^\x20-\x7e·]/g, '').trim().slice(0, LABEL_MAX) || 'A device' }
+      // The promise was made over the card as sent; the code is worked out over the same one.
+      t.code = await trustCode(c.publicKey, card, t.nonce, msg.nonce)
+      this.changed()
+    } else if (msg.t === 'trust-cancel') {
+      if (this.trust?.conn === conn) this.dropTrustRequest()
+    }
+  }
+
+  /** The person at this computer compared the codes and approved the device, or refused it. */
+  async answerTrust(requestId: string, approve: boolean): Promise<void> {
+    const t = this.trust
+    if (!t || t.conn !== requestId || !t.card) return
+    if (!approve) return this.dropTrustRequest('It was refused on the computer.')
+    clearTimeout(t.timer)
+    this.trust = null
+    const id = await deviceIdOf(t.card.signPublic, t.card.agreementPublic)
+    const device: TrustedDevice = { id, signPublic: t.card.signPublic, agreementPublic: t.card.agreementPublic, label: t.card.label, addedAt: this.now() }
+    this.state.devices = [...this.state.devices.filter((d) => d.id !== id), device]
+    await this.save()
+    await this.publishGrants()
+    this.toDevice(t.conn, { t: 'trust-done', ok: true, grant: await this.grantFor(device) })
+    this.changed()
+  }
+
+  /**
+   * Stops trusting a device, at once. The content key is replaced and everything on the server is sealed again with
+   * the new one, so the removed device can read nothing sent from now on, nor what it had not yet fetched.
+   */
+  async removeDevice(id: string): Promise<void> {
+    const c = this.state.computer
+    if (!c || !this.state.devices.some((d) => d.id === id)) return
+    this.state.devices = this.state.devices.filter((d) => d.id !== id)
+    const content = await newContentKey()
+    this.contentKey = content
+    c.contentKey = this.d.secrets.protect(await exportContentKey(content))
+    this.state.pendingWipe = true
+    this.state.uploads = {}
+    await this.save()
+    if (this.ready) {
+      this.wipeNow()
+      await this.publishGrants()
+      await this.flushSessions()
+      for (const s of this.shared()) this.queueUpload(s.id, -1)
+    }
+    this.changed()
+  }
+
+  /** Resolves once every upload queued so far is done (tests). */
+  idle(): Promise<void> {
+    return this.work.then(() => undefined)
+  }
+}
