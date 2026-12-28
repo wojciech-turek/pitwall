@@ -55,7 +55,7 @@ export interface RemoteDeps {
   pollMs?: number
 }
 
-interface TrustedDevice { id: string; signPublic: string; agreementPublic: string; label: string; addedAt: number }
+interface TrustedDevice { id: string; signPublic: string; agreementPublic: string; label: string; addedAt: number; expiresAt?: number }
 interface Upload extends ReadMark { seq: number }
 interface Computer { id: string; name: string; publicKey: string; privateKey: string; contentKey: string }
 interface RemoteFile {
@@ -71,6 +71,9 @@ interface RemoteFile {
   pendingWipe?: boolean
   /** How far each session's transcript has been uploaded, and the next order number. */
   uploads: Record<string, Upload>
+  /** Which sessions are shared: all (also absent), or only the ones in `picked`. */
+  share?: 'all' | 'picked'
+  picked?: string[]
   /** What trusted devices did here, newest last. */
   activity?: RemoteActivity[]
 }
@@ -129,6 +132,7 @@ export class RemoteService {
   private pollTimer: NodeJS.Timeout | null = null
   private pingTimer: NodeJS.Timeout | null = null
   private flushTimer: NodeJS.Timeout | null = null
+  private expiryTimer: NodeJS.Timeout | null = null
   private saveChain: Promise<unknown> = Promise.resolve()
   /** Uploads run one at a time, in order. */
   private work: Promise<unknown> = Promise.resolve()
@@ -171,6 +175,8 @@ export class RemoteService {
     this.unsubs.push(this.d.onSnapshot(() => this.scheduleFlush()))
     if (this.d.onSessionActivity) this.unsubs.push(this.d.onSessionActivity((id) => this.poke(id)))
     // Agents write between hook events too: look at working sessions' transcripts every few seconds.
+    await this.dropExpired()
+    this.expiryTimer = setInterval(() => { void this.dropExpired() }, 5 * 60_000)
     this.pollTimer = setInterval(() => {
       if (!this.ready) return
       for (const s of this.d.snapshot().sessions) if (s.status === 'working') this.poke(s.id)
@@ -183,7 +189,7 @@ export class RemoteService {
   dispose(): void {
     this.disposed = true
     for (const u of this.unsubs.splice(0)) u()
-    for (const t of [this.retryTimer, this.offTimer, this.pollTimer, this.pingTimer, this.flushTimer, this.trust?.timer]) if (t) clearTimeout(t)
+    for (const t of [this.retryTimer, this.offTimer, this.pollTimer, this.pingTimer, this.flushTimer, this.expiryTimer, this.trust?.timer]) if (t) clearTimeout(t)
     if (this.linking) this.linking.cancelled = true
     this.closeSocket()
   }
@@ -207,7 +213,8 @@ export class RemoteService {
       linking: this.linking && { code: this.linking.code, url: this.linking.url, expiresAt: this.linking.expiresAt },
       on: s.on, onUntil: s.onUntil, autoOff: s.autoOff, deleteOnOff: s.deleteOnOff,
       connection: this.connection, error: this.error,
-      devices: s.devices.map((d) => ({ id: d.id, label: d.label, addedAt: d.addedAt })),
+      devices: s.devices.map((d) => ({ id: d.id, label: d.label, addedAt: d.addedAt, expiresAt: d.expiresAt })),
+      share: s.share ?? 'all', picked: [...(s.picked ?? [])],
       activity: [...(s.activity ?? [])].reverse(),
       trustRequest: this.trust?.card && this.trust.code ? { id: this.trust.conn, label: this.trust.card.label, code: this.trust.code } : null
     }
@@ -453,7 +460,7 @@ export class RemoteService {
         this.sent.clear()
         // What changed while there was no connection is old news: nothing is notified for it.
         this.statuses = new Map(this.shared().map((x) => [x.id, x.status]))
-        await this.flushSessions()
+        await this.flushSessions(true)
         for (const s of this.shared()) this.queueUpload(s.id, stored[s.id] ?? -1)
         break
       }
@@ -471,7 +478,30 @@ export class RemoteService {
   // ---- Sessions and chats ----
 
   private shared(): SessionView[] {
-    return this.d.snapshot().sessions
+    const all = this.d.snapshot().sessions
+    if (this.state.share !== 'picked') return all
+    const picked = new Set(this.state.picked ?? [])
+    return all.filter((s) => picked.has(s.id))
+  }
+
+  /** Shares every session, or only the ones picked. What is no longer shared is deleted from the server at once. */
+  async setShare(mode: 'all' | 'picked'): Promise<void> {
+    this.state.share = mode
+    await this.save()
+    await this.flushSessions()
+    this.changed()
+  }
+
+  async setPicked(sessionId: string, on: boolean): Promise<void> {
+    const picked = new Set(this.state.picked ?? [])
+    if (on) picked.add(sessionId)
+    else picked.delete(sessionId)
+    // Sessions that are gone drop out of the list.
+    const live = new Set(this.d.snapshot().sessions.map((s) => s.id))
+    this.state.picked = [...picked].filter((id) => live.has(id))
+    await this.save()
+    await this.flushSessions()
+    this.changed()
   }
 
   private scheduleFlush(): void {
@@ -483,7 +513,7 @@ export class RemoteService {
   }
 
   /** Sends what changed in the session list: the whole list when sessions came or went, else the ones that differ. */
-  private async flushSessions(): Promise<void> {
+  private async flushSessions(connecting = false): Promise<void> {
     const c = this.state.computer
     const key = this.contentKey
     if (!this.ready || !c || !key) return
@@ -495,7 +525,8 @@ export class RemoteService {
     if (!sameSet) {
       if (!this.send({ t: 'sessions', sessions: await Promise.all([...now].map(([id, json]) => sealOne(id, json))) })) return
       for (const id of Object.keys(this.state.uploads)) if (!now.has(id)) delete this.state.uploads[id]
-      for (const id of now.keys()) if (!this.sent.has(id) && this.sent.size) this.poke(id)
+      // (On connecting, the caller starts every session's upload itself, from what the server says it holds.)
+      if (!connecting) for (const id of now.keys()) if (!this.sent.has(id)) this.poke(id)
     } else {
       for (const [id, json] of now) {
         if (this.sent.get(id) === json) continue
@@ -670,7 +701,7 @@ export class RemoteService {
     const strings = [msg.device, msg.id, msg.sealed, msg.signature]
     if (!strings.every((v) => typeof v === 'string') || msg.id.length > 64 || msg.sealed.length > 400_000 || !Number.isSafeInteger(msg.at)) return
     const refuse = (refused: string): void => this.toDevice(conn, { t: 'command-done', id: msg.id, refused })
-    const device = this.state.devices.find((d) => d.id === msg.device)
+    const device = this.state.devices.find((d) => d.id === msg.device && (d.expiresAt === undefined || d.expiresAt > this.now()))
     if (!device) return refuse('This device is not trusted by that computer.')
     if (!(await verify(device.signPublic, commandFields(c.id, device.id, msg.id, msg.at, msg.sealed), msg.signature))) return refuse('The request could not be checked.')
     const now = this.now()
@@ -736,14 +767,14 @@ export class RemoteService {
   }
 
   /** The person at this computer compared the codes and approved the device, or refused it. */
-  async answerTrust(requestId: string, approve: boolean): Promise<void> {
+  async answerTrust(requestId: string, approve: boolean, days?: number): Promise<void> {
     const t = this.trust
     if (!t || t.conn !== requestId || !t.card) return
     if (!approve) return this.dropTrustRequest('It was refused on the computer.')
     clearTimeout(t.timer)
     this.trust = null
     const id = await deviceIdOf(t.card.signPublic, t.card.agreementPublic)
-    const device: TrustedDevice = { id, signPublic: t.card.signPublic, agreementPublic: t.card.agreementPublic, label: t.card.label, addedAt: this.now() }
+    const device: TrustedDevice = { id, signPublic: t.card.signPublic, agreementPublic: t.card.agreementPublic, label: t.card.label, addedAt: this.now(), ...(days ? { expiresAt: this.now() + days * 86_400_000 } : {}) }
     this.state.devices = [...this.state.devices.filter((d) => d.id !== id), device]
     await this.save()
     await this.publishGrants()
@@ -772,6 +803,12 @@ export class RemoteService {
       for (const s of this.shared()) this.queueUpload(s.id, -1)
     }
     this.changed()
+  }
+
+  /** Stops trusting devices whose time is up (they were trusted for a number of days). */
+  private async dropExpired(): Promise<void> {
+    const now = this.now()
+    for (const d of this.state.devices.filter((x) => x.expiresAt !== undefined && x.expiresAt <= now)) await this.removeDevice(d.id)
   }
 
   /** Resolves once every upload queued so far is done (tests). */

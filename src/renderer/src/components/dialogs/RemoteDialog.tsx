@@ -3,6 +3,7 @@ import type { AutoOff, RemoteView } from '@shared/remote/view'
 import Dialog from './Dialog'
 import { cleanIpcError } from '../../state/errors'
 import { useRemoteView } from '../../state/remote'
+import { useSnapshot } from '../../state/snapshot'
 import { useUi } from '../../state/ui'
 
 const AUTO_OFF: [AutoOff, string][] = [['8h', '8 hours'], ['24h', '24 hours'], ['never', 'Until I turn it off']]
@@ -18,6 +19,7 @@ function statusText(v: RemoteView): string {
 export default function RemoteDialog(): React.JSX.Element | null {
   const v = useRemoteView()
   const closeDialog = useUi((s) => s.closeDialog)
+  const sessions = useSnapshot()?.sessions ?? []
   const [server, setServer] = useState<string | null>(null)
   const [name, setName] = useState<string | null>(null)
   const [autoOff, setAutoOff] = useState<AutoOff | null>(null)
@@ -90,6 +92,26 @@ export default function RemoteDialog(): React.JSX.Element | null {
               </label>
             </div>
             <div className="settings-updates">
+              <label className="remote-inline">
+                <strong className="remote-heading">Share</strong>
+                <select data-testid="remote-share" value={v.share} disabled={busy} onChange={(e) => { void run(() => window.pitwall.remoteSetShare(e.target.value === 'picked' ? 'picked' : 'all')) }}>
+                  <option value="all">Every session on this computer</option>
+                  <option value="picked">Only the sessions I pick</option>
+                </select>
+              </label>
+              {v.share === 'picked' && (
+                <div className="remote-activity" data-testid="remote-picked">
+                  {!sessions.length && <p className="settings-note plain">There are no sessions yet.</p>}
+                  {sessions.map((s) => (
+                    <label key={s.id} className="check-row">
+                      <input type="checkbox" checked={v.picked.includes(s.id)} onChange={(e) => { void run(() => window.pitwall.remoteSetPicked(s.id, e.target.checked)) }} />
+                      {s.title}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="settings-updates">
               <strong className="remote-heading">Trusted devices</strong>
               {!v.devices.length && (
                 <p className="settings-note plain">None yet. With Remote on, open the website on the device and choose Trust this device; a code to compare appears here.</p>
@@ -97,7 +119,7 @@ export default function RemoteDialog(): React.JSX.Element | null {
               {v.devices.map((d) => (
                 <div key={d.id} className="remote-device" data-testid="remote-device">
                   <span className="remote-device-name">{d.label}</span>
-                  <span className="settings-note plain">since {new Date(d.addedAt).toLocaleDateString()}</span>
+                  <span className="settings-note plain">{d.expiresAt ? `until ${new Date(d.expiresAt).toLocaleDateString()}` : `since ${new Date(d.addedAt).toLocaleDateString()}`}</span>
                   <button type="button" className="btn small" disabled={busy} title="This device can read nothing more from this computer, at once"
                     onClick={() => { void run(() => window.pitwall.remoteRemoveDevice(d.id)) }}>Remove</button>
                 </div>
@@ -142,11 +164,11 @@ export default function RemoteDialog(): React.JSX.Element | null {
 export function TrustDeviceDialog(): React.JSX.Element | null {
   const req = useRemoteView()?.trustRequest
   if (!req) return null
-  const answer = (approve: boolean): void => { void window.pitwall.remoteAnswerTrust(req.id, approve) }
+  const answer = (approve: boolean, days?: number): void => { void window.pitwall.remoteAnswerTrust(req.id, approve, days) }
   return (
     <Dialog title="Trust this device?" testId="trust-dialog" onClose={() => answer(false)} width={440}>
       <div className="form remote">
-        <p><strong data-testid="trust-label">{req.label}</strong> is asking to read this computer's sessions and chats.</p>
+        <p><strong data-testid="trust-label">{req.label}</strong> is asking to read this computer's sessions and chats, send them messages and answer their prompts.</p>
         <div className="remote-code big" data-testid="trust-code">{req.code.slice(0, 3)} {req.code.slice(3)}</div>
         <p className="muted-text help">
           Trust it only if you started this yourself just now and the device shows the same code. If the codes differ, or you
@@ -154,6 +176,7 @@ export function TrustDeviceDialog(): React.JSX.Element | null {
         </p>
         <div className="dialog-actions">
           <button type="button" className="btn" data-autofocus data-testid="trust-refuse" onClick={() => answer(false)}>Refuse</button>
+          <button type="button" className="btn" data-testid="trust-approve-30" title="For a device that isn't yours to keep: it is removed by itself after 30 days" onClick={() => answer(true, 30)}>Trust for 30 days</button>
           <button type="button" className="btn primary" data-testid="trust-approve" onClick={() => answer(true)}>The codes match: trust it</button>
         </div>
       </div>

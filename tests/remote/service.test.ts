@@ -434,4 +434,50 @@ describe('remote service', () => {
     setSnapshot([session('s_1', 'Fix login', { status: 'needs_you', needsInput: 'permission' }), session('s_2', 'Second')])
     await until('subscription dropped', () => !remote.db.push(device.id))
   }, 20_000)
+
+  it('shares only the sessions picked, and deletes the others from the server when the choice is made', async () => {
+    const s = makeService()
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    expect((await device.sessions(computer)).map((x) => x.id).sort()).toEqual(['s_1', 's_2'])
+    await until('chat on the server', () => remote.db.stored(computer).s_1 === 1)
+
+    await s.setShare('picked')
+    expect(await device.sessions(computer)).toEqual([])
+    expect(remote.db.stored(computer)).toEqual({})
+    await s.setPicked('s_1', true)
+    expect((await device.sessions(computer)).map((x) => x.id)).toEqual(['s_1'])
+    await until('its chat again', () => remote.db.stored(computer).s_1 === 1)
+    expect(s.view()).toMatchObject({ share: 'picked', picked: ['s_1'] })
+    // A session that isn't shared can't be written to either.
+    expect(await device.command(computer, { kind: 'send', session: 's_2', text: 'hi' })).toMatchObject({ ok: false })
+
+    await s.setShare('all')
+    expect((await device.sessions(computer)).map((x) => x.id).sort()).toEqual(['s_1', 's_2'])
+  })
+
+  it('a device trusted for 30 days is removed when they are over', async () => {
+    let clock = Date.now()
+    const s = makeService({ now: () => clock, actions: { send: async () => {}, press: async () => {}, screen: async () => '' } })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    const code = await device.askTrust(computer)
+    const req = await until('trust request', () => s.view().trustRequest)
+    expect(req.code).toBe(code)
+    await s.answerTrust(req.id, true, 30)
+    expect(await device.trusted(computer)).toBe(true)
+    expect(s.view().devices[0].expiresAt).toBe(clock + 30 * 86_400_000)
+    expect(await device.command(computer, { kind: 'send', session: 's_1', text: 'hi' })).toEqual({ ok: true })
+    clock += 30 * 86_400_000 + 1000
+    // Refused from the moment its time is up, before the periodic check has removed it.
+    expect(await device.command(computer, { kind: 'send', session: 's_1', text: 'hi' })).toEqual({ refused: 'This device is not trusted by that computer.' })
+    // And on the next start it is gone from the list, with a new key for everything.
+    s.dispose()
+    const again = makeService({ now: () => clock })
+    await again.start()
+    expect(again.view().devices).toEqual([])
+  })
 })

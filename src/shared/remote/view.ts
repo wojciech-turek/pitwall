@@ -19,7 +19,11 @@ export interface RemoteView {
   deleteOnOff: boolean
   connection: 'off' | 'connecting' | 'online' | 'retrying'
   error?: string
-  devices: { id: string; label: string; addedAt: number }[]
+  /** `expiresAt`: trusted until then (ms); absent: until removed. */
+  devices: { id: string; label: string; addedAt: number; expiresAt?: number }[]
+  /** Which sessions are shared: all of them, or only the ones in `picked`. */
+  share: 'all' | 'picked'
+  picked: string[]
   /** What trusted devices did on this computer, newest first. */
   activity: RemoteActivity[]
   /** A device is asking to be trusted: show its code and ask. */

@@ -60,7 +60,7 @@ export interface IpcDeps {
   systemStats: Pick<SystemMonitor, 'current' | 'onChange'>
   updates: Pick<UpdateChecker, 'state' | 'checkNow' | 'onChange' | 'hasFeed'>
   pr: Pick<PrPoller, 'feedbackContext'>
-  remote: Pick<RemoteService, 'view' | 'onChange' | 'link' | 'cancelLink' | 'unlink' | 'setOn' | 'setDeleteOnOff' | 'answerTrust' | 'removeDevice'>
+  remote: Pick<RemoteService, 'view' | 'onChange' | 'link' | 'cancelLink' | 'unlink' | 'setOn' | 'setDeleteOnOff' | 'answerTrust' | 'removeDevice' | 'setShare' | 'setPicked'>
   continueAt: Pick<ContinueScheduler, 'schedule' | 'cancel'>
   /** Every session's built-in browser. */
   browser?: Pick<BrowserManager, 'action' | 'states'>
@@ -135,7 +135,10 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.remoteSetOn, (on: unknown, autoOff: unknown) =>
     d.remote.setOn(on === true, autoOff === '8h' || autoOff === '24h' || autoOff === 'never' ? autoOff : undefined))
   handle(IPC.remoteSetDeleteOnOff, (v: unknown) => d.remote.setDeleteOnOff(v === true))
-  handle(IPC.remoteAnswerTrust, (id: unknown, approve: unknown) => (typeof id === 'string' ? d.remote.answerTrust(id, approve === true) : undefined))
+  handle(IPC.remoteAnswerTrust, (id: unknown, approve: unknown, days: unknown) =>
+    (typeof id === 'string' ? d.remote.answerTrust(id, approve === true, days === 30 ? 30 : undefined) : undefined))
+  handle(IPC.remoteSetShare, (mode: unknown) => d.remote.setShare(mode === 'picked' ? 'picked' : 'all'))
+  handle(IPC.remoteSetPicked, (id: unknown, on: unknown) => (typeof id === 'string' ? d.remote.setPicked(id, on === true) : undefined))
   handle(IPC.remoteRemoveDevice, (id: unknown) => (typeof id === 'string' ? d.remote.removeDevice(id) : undefined))
   handle(IPC.listSshKeys, () => listSshKeys(paths.sshDir))
   handle(IPC.listGhAccounts, () => listGhAccounts(paths.ghBin, exec, env))

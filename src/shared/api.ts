@@ -172,7 +172,10 @@ export interface PitwallApi {
   remoteSetOn(on: boolean, autoOff?: AutoOff): Promise<void>
   remoteSetDeleteOnOff(v: boolean): Promise<void>
   /** The answer to "Trust this device?", for the request with that id. */
-  remoteAnswerTrust(requestId: string, approve: boolean): Promise<void>
+  remoteAnswerTrust(requestId: string, approve: boolean, days?: number): Promise<void>
+  /** Share every session with trusted devices, or only the ones picked. */
+  remoteSetShare(mode: 'all' | 'picked'): Promise<void>
+  remoteSetPicked(sessionId: string, on: boolean): Promise<void>
   remoteRemoveDevice(id: string): Promise<void>
   /** The built-in browser of a session: show or hide it, load an address, close it, … */
   browser(sessionId: string, action: BrowserAction): Promise<BrowserActionResult>
@@ -263,6 +266,8 @@ export const IPC = {
   remoteSetOn: 'pitwall:remoteSetOn',
   remoteSetDeleteOnOff: 'pitwall:remoteSetDeleteOnOff',
   remoteAnswerTrust: 'pitwall:remoteAnswerTrust',
+  remoteSetShare: 'pitwall:remoteSetShare',
+  remoteSetPicked: 'pitwall:remoteSetPicked',
   remoteRemoveDevice: 'pitwall:remoteRemoveDevice',
   browser: 'pitwall:browser',
   getBrowserStates: 'pitwall:getBrowserStates',
