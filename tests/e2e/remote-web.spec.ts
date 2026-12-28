@@ -34,6 +34,8 @@ let snap: AppSnapshot
 const snapListeners = new Set<() => void>()
 const opened: string[] = []
 let questions: string
+/** Web pushes the server sent (in place of a push service). */
+const pushed: { endpoint: string; payload: string }[] = []
 /** What the website made the computer do. */
 const did: unknown[] = []
 const setSessions = (change: (s: SessionView) => SessionView): void => {
@@ -65,10 +67,14 @@ async function addAuthenticator(p: Page): Promise<void> {
 
 test.beforeAll(async () => {
   await build({ configFile: 'remote/web/vite.config.ts', logLevel: 'error' })
+  await build({ configFile: 'remote/web/vite.sw.config.ts', logLevel: 'error' })
   dir = await mkdtemp(join(tmpdir(), 'pitwall-remote-web-'))
   const port = await freePort()
   url = `http://localhost:${port}`
-  remote = createRemoteServer({ dbFile: join(dir, 'server.db'), origin: url, webDir: join(process.cwd(), 'remote/dist/web') })
+  remote = createRemoteServer({
+    dbFile: join(dir, 'server.db'), origin: url, webDir: join(process.cwd(), 'remote/dist/web'),
+    pushSend: async (sub, payload) => { pushed.push({ endpoint: sub.endpoint, payload }); return 201 }
+  })
   await new Promise<void>((done) => remote.server.listen(port, '127.0.0.1', done))
 
   transcript = join(dir, 'transcript.jsonl')
@@ -111,7 +117,8 @@ test.beforeAll(async () => {
   })
   await service.start()
 
-  browser = await chromium.launch()
+  // Full Chromium in its new headless mode: the headless shell refuses notifications outright.
+  browser = await chromium.launch({ channel: 'chromium' })
   context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1' })
   page = await context.newPage()
   await addAuthenticator(page)
@@ -310,6 +317,52 @@ test('a question with choices is answered with buttons', async () => {
   await page.getByRole('link', { name: 'All sessions' }).click()
   await page.getByText('Fix login').click()
   await expect(page.getByText('please also add tests')).toBeVisible()
+})
+
+test('notifications: turned on with a tap, sent sealed, and opened by the service worker into words', async () => {
+  await context.grantPermissions(['notifications'], { origin: url })
+  const cdp = await context.newCDPSession(page)
+  const registrations: { registrationId: string }[] = []
+  cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => { registrations.push(...e.registrations) })
+  await cdp.send('ServiceWorker.enable')
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByRole('link', { name: 'This device and security' }).click()
+  // The browser's push service isn't there in a test: its answer is made up; everything after it is real.
+  await page.evaluate(`(() => {
+    const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/test-device', toJSON: () => ({ keys: { p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) } }), unsubscribe: async () => { held = null; return true } }
+    let held = null
+    PushManager.prototype.subscribe = async () => (held = sub)
+    PushManager.prototype.getSubscription = async () => held
+  })()`)
+  await expect(page.getByRole('heading', { name: 'Notifications' })).toBeVisible()
+  await page.getByRole('button', { name: 'Turn on notifications' }).click()
+  await expect(page.getByText('This device is told when a session needs you')).toBeVisible()
+  const deviceId = service.view().devices[0].id
+  await expect.poll(() => remote.db.push(deviceId)?.kinds).toEqual(['needs'])
+  await page.screenshot({ path: join(SCREENS, 'remote-web-notifications.png') })
+
+  // A session starts to need the person: the server passes on a push it can't read.
+  setSessions((x) => (x.id === 's_2' ? { ...x, status: 'needs_you', needsInput: 'permission' } : x))
+  await expect.poll(() => pushed.length, { timeout: 10_000 }).toBe(1)
+  expect(pushed[0].endpoint).toBe('https://fcm.googleapis.com/fcm/send/test-device')
+  expect(pushed[0].payload).not.toMatch(/webhooks|permission/)
+
+  // Delivered to the service worker, it becomes a notification with the session's name.
+  await expect.poll(() => registrations.length).toBeGreaterThan(0)
+  await cdp.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: registrations[0].registrationId, data: pushed[0].payload })
+  const shown = (): Promise<unknown> => page.evaluate(`navigator.serviceWorker.ready.then((r) => r.getNotifications()).then((list) => list.map((n) => [n.title, n.body, n.data.url]))`)
+  await expect.poll(shown, { timeout: 10_000 }).toEqual([['Retry failed webhooks', 'Is asking for permission', `/c/${remote.db.computers()[0].id}/s_2`]])
+  // One that can't be opened still shows, without words.
+  await cdp.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: registrations[0].registrationId, data: '{"computer":"x","n":1,"sealed":"junk"}' })
+  await expect.poll(async () => (await shown() as unknown[]).length).toBe(2)
+
+  await page.getByRole('checkbox', { name: 'Also when a session finishes' }).check()
+  await expect.poll(() => remote.db.push(deviceId)?.kinds).toEqual(['needs', 'done'])
+  await page.getByRole('button', { name: 'Turn off notifications' }).click()
+  await expect.poll(() => remote.db.push(deviceId)).toBeUndefined()
+  setSessions((x) => (x.id === 's_2' ? { ...x, status: 'working', needsInput: undefined } : x))
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByText('Fix login').click()
 })
 
 test('a browser that is not signed in gets the sign-in page and no data', async () => {

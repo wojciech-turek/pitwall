@@ -79,6 +79,7 @@ export const resultContext = (computer: string, device: string, id: string): str
 /** What a device signs when it sends a command. */
 export const commandFields = (computer: string, device: string, id: string, at: number, sealed: string): string[] =>
   ['pitwall-remote command', computer, device, id, String(at), sealed]
+export const notifyContext = (computer: string, n: number): string[] => ['notify', computer, String(n)]
 export const keyContext = (computer: string, device: string): string[] => ['key', computer, device]
 /** What a computer signs when it hands a device its content key. */
 export const keyGrantFields = (computer: string, device: string, w: WrappedKey): string[] =>
@@ -90,6 +91,15 @@ export interface SealedSession { id: string; sealed: string }
 export interface SealedMessage { seq: number; at: number; sealed: string }
 /** A device a computer trusts, as the computer publishes it: the content key wrapped for that device, signed. */
 export interface KeyGrant { device: string; wrapped: WrappedKey; signature: string }
+
+/** Why a notification is sent: a session needs the person, or its agent finished. */
+export type NotifyKind = 'needs' | 'done'
+/** What a notification says, sealed like everything else: the server and the push service see only that there is one. */
+export interface RemoteNotice { session: string; title: string; text: string; kind: NotifyKind }
+/** A browser's web push subscription, as the browser gives it. */
+export interface PushSubscriptionInfo { endpoint: string; p256dh: string; auth: string }
+/** What a push carries to the browser: the sealed notice, and the content key wrapped for that device, to open it with. */
+export interface PushPayload { computer: string; n: number; sealed: string; grant: KeyGrant }
 
 // ---- Between a device and a computer (passed on by the server, unread) ------------------------------------------
 
@@ -130,6 +140,8 @@ export type ComputerToServer =
   /** The devices this computer trusts. Only they are given its sealed sessions and messages. */
   | { t: 'grants'; grants: KeyGrant[] }
   | { t: 'to-device'; conn: string; msg: ComputerToDevice }
+  /** Tell the devices this computer trusts, by web push. `n` is part of what the notice was sealed with. */
+  | { t: 'notify'; kind: NotifyKind; n: number; sealed: string }
   /** Delete everything this computer stored (Remote turned off, or its content key changed). */
   | { t: 'wipe' }
   /** Forget this computer: its key, its trusted devices and everything it stored. */
@@ -141,7 +153,8 @@ export type ComputerToServer =
 export interface ComputerInfo { id: string; name: string; online: boolean; lastSeen: number; publicKey: string }
 
 export type ServerToBrowser =
-  | { t: 'hello'; conn: string; nonce: string; computers: ComputerInfo[] }
+  /** `pushKey`: the server's public key for web push subscriptions. */
+  | { t: 'hello'; conn: string; nonce: string; computers: ComputerInfo[]; pushKey?: string }
   | { t: 'computers'; computers: ComputerInfo[] }
   /** The device proved its keys. `grants`: the computers that trust it, each with the content key wrapped for it. */
   | { t: 'device'; device: string; grants: Record<string, KeyGrant> }
@@ -162,6 +175,8 @@ export type BrowserToServer =
   /** Up to `limit` messages older than `before` (or the newest), oldest first. */
   | { t: 'history'; req: number; computer: string; session: string; before?: number; limit: number }
   | { t: 'to-computer'; computer: string; msg: DeviceToComputer }
+  /** This device's push subscription and what it wants to hear of; null turns its notifications off. */
+  | { t: 'push'; subscription: PushSubscriptionInfo | null; kinds?: NotifyKind[] }
   | { t: 'ping' }
 
 // ---- HTTP ------------------------------------------------------------------------------------------------------

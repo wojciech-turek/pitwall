@@ -149,3 +149,5 @@ button.link:hover { background: none; text-decoration: underline; }
 .keys { display: flex; flex-wrap: wrap; gap: 8px; }
 .key { flex: 1; min-width: 44px; padding: 0 8px; font-family: var(--font-mono); font-size: 14px; }
 @media (prefers-reduced-motion: no-preference) { .option, .send { transition: background-color .12s, border-color .12s; } }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.check input { width: 22px; height: 22px; accent-color: var(--accent); }

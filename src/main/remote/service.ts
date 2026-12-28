@@ -6,13 +6,13 @@ import {
 } from '@shared/remote/crypto'
 import { questionKeys, type KeyStep } from '@shared/remote/answers'
 import {
-  commandContext, commandFields, COMMAND_TTL_MS, computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, REMOTE_KEYS,
+  commandContext, commandFields, COMMAND_TTL_MS, computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, notifyContext, REMOTE_KEYS,
   resultContext, SEND_MAX, sessionContext,
   type ComputerToDevice, type ComputerToServer, type DeviceToComputer, type KeyGrant, type LinkPoll, type LinkStarted,
-  type RemoteCommand, type RemoteMessage, type RemoteResult, type RemoteSession, type SealedMessage, type ServerToComputer
+  type RemoteCommand, type RemoteMessage, type RemoteNotice, type RemoteResult, type RemoteSession, type SealedMessage, type ServerToComputer
 } from '@shared/remote/protocol'
 import { AUTO_OFF_MS, type AutoOff, type RemoteActivity, type RemoteView } from '@shared/remote/view'
-import { agentOf, type AppSnapshot, type SessionView } from '@shared/types'
+import { AGENT_NAME, agentOf, type AppSnapshot, type DisplayStatus, type SessionView } from '@shared/types'
 import { readNew, type ReadMark } from './transcript'
 
 /**
@@ -45,6 +45,8 @@ export interface RemoteDeps {
     press(sessionId: string, steps: KeyStep[]): Promise<void>
     screen(sessionId: string): Promise<string>
   }
+  /** The person is at this computer now (keyboard or mouse used in the last minute): their phone is left in peace. */
+  atComputer?: () => boolean
   openExternal: (url: string) => void
   hostName: string
   log?: (line: string) => void
@@ -135,6 +137,9 @@ export class RemoteService {
   private unsubs: (() => void)[] = []
   private disposed = false
   private unlinking = false
+  /** Each session's status when the list was last sent: a change from it is what a notification is about. */
+  private statuses = new Map<string, DisplayStatus>()
+  private noticeN = 0
   /** Commands already run (id -> when it can be forgotten): the same one is never run twice. */
   private seen = new Map<string, number>()
 
@@ -446,6 +451,8 @@ export class RemoteService {
         const stored = wiped ? {} : m.stored
         await this.publishGrants()
         this.sent.clear()
+        // What changed while there was no connection is old news: nothing is notified for it.
+        this.statuses = new Map(this.shared().map((x) => [x.id, x.status]))
         await this.flushSessions()
         for (const s of this.shared()) this.queueUpload(s.id, stored[s.id] ?? -1)
         break
@@ -481,6 +488,7 @@ export class RemoteService {
     const key = this.contentKey
     if (!this.ready || !c || !key) return
     const snap = this.d.snapshot()
+    await this.notifyChanges()
     const now = new Map(this.shared().map((s) => [s.id, JSON.stringify(remoteSession(s, snap))]))
     const sealOne = async (id: string, json: string): Promise<{ id: string; sealed: string }> => ({ id, sealed: await seal(key, sessionContext(c.id, id), json) })
     const sameSet = now.size === this.sent.size && [...now.keys()].every((id) => this.sent.has(id))
@@ -496,6 +504,34 @@ export class RemoteService {
       }
     }
     this.sent = now
+  }
+
+  /**
+   * Sends a notification for each session that began to need the person, or whose agent finished, since the list was
+   * last looked at. The text is sealed; the server learns only that there is something, and of which kind.
+   */
+  private async notifyChanges(): Promise<void> {
+    const c = this.state.computer
+    const key = this.contentKey
+    if (!c || !key) return
+    const before = this.statuses
+    this.statuses = new Map()
+    for (const s of this.shared()) {
+      const was = before.get(s.id)
+      this.statuses.set(s.id, s.status)
+      if (was === undefined || was === s.status) continue
+      let notice: RemoteNotice | null = null
+      if (s.status === 'needs_you') {
+        const text = s.needsInput === 'question' ? 'Asked you a question' : s.needsInput === 'permission' ? 'Is asking for permission' : 'Is waiting for you'
+        notice = { session: s.id, title: s.title, text, kind: 'needs' }
+      } else if (s.status === 'unread' && (was === 'working' || was === 'starting')) {
+        notice = { session: s.id, title: s.title, text: oneLine(s.lastMessage, 140) ?? `${AGENT_NAME[agentOf(s)]} is done`, kind: 'done' }
+      }
+      if (!notice || this.d.atComputer?.()) continue
+      const n = Math.max(this.now(), this.noticeN + 1)
+      this.noticeN = n
+      this.send({ t: 'notify', kind: notice.kind, n, sealed: await seal(key, notifyContext(c.id, n), JSON.stringify(notice)) })
+    }
   }
 
   /** A session's transcript may have grown: upload what is new, shortly. */

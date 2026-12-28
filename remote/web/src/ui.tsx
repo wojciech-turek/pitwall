@@ -7,6 +7,7 @@ import { askTrust, closeTrust, loadOlder, openChat, signOut, start, useRemote, t
 import { chatKey } from './device'
 import { Dock } from './dock'
 import { call } from './http'
+import { disablePush, enablePush, refreshPush, setWhenDone, startPush, usePush } from './push'
 
 // ---- Small things ----
 
@@ -373,6 +374,7 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
           {deviceId && <p className="muted small">This device's id: {deviceId}. To remove it, use Settings, Remote in Pitwall on the computer.</p>}
         </section>
         <HomeScreenTip />
+        <Notifications />
         <section className="block">
           <h3>Sign-in</h3>
           <p className="muted">A passkey kept in iCloud Keychain or a password manager works on all your devices. Add another one for a device that can't use it.</p>
@@ -389,6 +391,33 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
         </section>
       </div>
     </div>
+  )
+}
+
+function Notifications(): React.JSX.Element {
+  const { state, whenDone, busy, error } = usePush()
+  useEffect(() => { void refreshPush() }, [])
+  return (
+    <section className="block">
+      <h3>Notifications</h3>
+      {state === 'needs-home-screen' && <p className="muted">On an iPhone, notifications work once this site is on your Home Screen: tap Share, then Add to Home Screen, and open it from there.</p>}
+      {state === 'unsupported' && <p className="muted">This browser can't show notifications from this site.</p>}
+      {state === 'denied' && <p className="muted">Notifications from this site are turned off in this device's settings. Allow them there, then come back.</p>}
+      {state === 'off' && (
+        <>
+          <p className="muted">Hear on this device when a session needs you. What a notification says is sealed on your computer, like the chats.</p>
+          <div className="line"><button className="primary" disabled={busy} onClick={() => void enablePush()}>Turn on notifications</button></div>
+        </>
+      )}
+      {state === 'on' && (
+        <>
+          <p className="muted">This device is told when a session needs you, unless you are at that computer.</p>
+          <label className="check"><input type="checkbox" checked={whenDone} onChange={(e) => setWhenDone(e.target.checked)} /> Also when a session finishes</label>
+          <div className="line"><button disabled={busy} onClick={() => void disablePush()}>Turn off notifications</button></div>
+        </>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+    </section>
   )
 }
 
@@ -462,7 +491,7 @@ export default function App(): React.JSX.Element {
   const phase = useRemote((s) => s.phase)
   const path = usePath()
   const wide = useWide()
-  useEffect(() => { void start() }, [])
+  useEffect(() => { void start(); void startPush((url) => go(url)) }, [])
 
   if (phase === 'loading') return <div className="center"><p className="muted">Loading…</p></div>
   if (phase === 'setup') return <Setup />

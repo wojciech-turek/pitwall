@@ -13,8 +13,9 @@ import { deviceIdOf, verify } from '../../../src/shared/remote/crypto'
 import {
   computerAuthFields, deviceAuthFields, HISTORY_LIMIT,
   type BrowserToServer, type ComputerInfo, type ComputerToServer, type KeyGrant, type LinkPoll, type LinkStarted,
-  type SealedMessage, type SealedSession, type ServerState, type ServerToBrowser, type ServerToComputer
+  type PushPayload, type PushSubscriptionInfo, type SealedMessage, type SealedSession, type ServerState, type ServerToBrowser, type ServerToComputer
 } from '../../../src/shared/remote/protocol'
+import * as webPushModule from 'web-push'
 import { computerInfo, Db } from './db'
 
 export interface RemoteServerConfig {
@@ -26,6 +27,27 @@ export interface RemoteServerConfig {
   /** Behind a reverse proxy on this machine: take the caller's address from X-Forwarded-For. */
   behindProxy?: boolean
   log?: (line: string) => void
+  /** Sends one web push (tests put their own here). Resolves to the push service's status code. */
+  pushSend?: (sub: PushSubscriptionInfo, payload: string, vapid: { subject: string; publicKey: string; privateKey: string }) => Promise<number>
+}
+
+// web-push is a CommonJS module: bundled it arrives as the module itself, run from source as its default export.
+const webpush = ((webPushModule as { default?: typeof webPushModule }).default ?? webPushModule)
+
+/** The services browsers hand out push addresses for. Nothing else is ever sent to. */
+const PUSH_HOSTS = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/
+const validPush = (v: unknown): v is PushSubscriptionInfo => {
+  const x = v as PushSubscriptionInfo
+  if (!x || typeof x !== 'object' || !isText(x.endpoint, 1000) || !isText(x.p256dh, 200) || !isText(x.auth, 100)) return false
+  try { const u = new URL(x.endpoint); return u.protocol === 'https:' && PUSH_HOSTS.test(u.hostname) } catch { return false }
+}
+const realPush: NonNullable<RemoteServerConfig['pushSend']> = async (sub, payload, vapid) => {
+  try {
+    const r = await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, { TTL: 3600, urgency: 'high', vapidDetails: vapid })
+    return r.statusCode
+  } catch (e) {
+    return (e as { statusCode?: number }).statusCode ?? 0
+  }
 }
 
 export interface RemoteServer {
@@ -371,6 +393,12 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
   const browserWss = new WebSocketServer({ noServer: true, maxPayload: MAX_BROWSER_FRAME })
   const alive = new WeakSet<WebSocket>()
   let closing = false
+  const pushSend = cfg.pushSend ?? realPush
+  const notifyLimit = new RateLimit(30, 60_000)
+  // The server's own key pair for web push, made once. Push services want a contact address: the site's own.
+  let saved = db.meta('vapid')
+  if (!saved) { saved = JSON.stringify(webpush.generateVAPIDKeys()); db.setMeta('vapid', saved) }
+  const vapid = { subject: origin.protocol === 'https:' ? origin.origin : 'https://localhost', ...(JSON.parse(saved) as { publicKey: string; privateKey: string }) }
 
   const parse = <T>(data: unknown): T | null => {
     try {
@@ -453,6 +481,20 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
             if (b && m.msg && typeof m.msg === 'object') toBrowser(b, { t: 'from-computer', computer, msg: m.msg })
             break
           }
+          case 'notify': {
+            if ((m.kind !== 'needs' && m.kind !== 'done') || !Number.isSafeInteger(m.n) || !isText(m.sealed, 3000) || !notifyLimit.hit(computer)) return
+            for (const g of db.grants(computer)) {
+              const sub = db.push(g.device)
+              if (!sub || !sub.kinds.includes(m.kind)) continue
+              const payload: PushPayload = { computer, n: m.n, sealed: m.sealed, grant: g }
+              void pushSend(sub, JSON.stringify(payload), vapid).then((status) => {
+                // Gone: the browser dropped the subscription (the app was removed, or notifications turned off).
+                if (status === 404 || status === 410) db.removePush(g.device)
+                else if (status < 200 || status >= 300) log(`A push was not taken (${status}).`)
+              })
+            }
+            break
+          }
           case 'wipe':
             db.wipe(computer)
             fanOut(computer, { t: 'wiped', computer })
@@ -481,7 +523,7 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
   const onBrowser = (ws: WebSocket): void => {
     const b: BrowserConn = { id: token(12), ws, nonce: token(), relays: new RateLimit(60, 60_000) }
     browsers.set(b.id, b)
-    toBrowser(b, { t: 'hello', conn: b.id, nonce: b.nonce, computers: computerList() })
+    toBrowser(b, { t: 'hello', conn: b.id, nonce: b.nonce, computers: computerList(), pushKey: vapid.publicKey })
     ws.on('message', (data) => {
       const m = parse<BrowserToServer>(data)
       if (!m) return
@@ -495,6 +537,15 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
             }
             b.device = await deviceIdOf(m.signPublic, m.agreementPublic)
             toBrowser(b, { t: 'device', device: b.device, grants: db.grantsFor(b.device) })
+            break
+          }
+          case 'push': {
+            // Only a device that proved its key sets its own subscription.
+            if (!b.device) return
+            if (m.subscription === null) { db.removePush(b.device); return }
+            if (!validPush(m.subscription)) { toBrowser(b, { t: 'error', message: 'That push address is not one this server sends to.' }); return }
+            const kinds = (Array.isArray(m.kinds) ? m.kinds : ['needs']).filter((k) => k === 'needs' || k === 'done')
+            db.setPush(b.device, { endpoint: m.subscription.endpoint, p256dh: m.subscription.p256dh, auth: m.subscription.auth }, kinds)
             break
           }
           case 'list':

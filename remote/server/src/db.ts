@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS logins (token_hash TEXT PRIMARY KEY, expires_at INTEG
 CREATE TABLE IF NOT EXISTS computers (id TEXT PRIMARY KEY, name TEXT NOT NULL, public_key TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (computer TEXT NOT NULL, id TEXT NOT NULL, sealed TEXT NOT NULL, PRIMARY KEY (computer, id)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS messages (computer TEXT NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, sealed TEXT NOT NULL, PRIMARY KEY (computer, session, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS push (device TEXT PRIMARY KEY, endpoint TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL, kinds TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS grants (computer TEXT NOT NULL, device TEXT NOT NULL, grant_json TEXT NOT NULL, PRIMARY KEY (computer, device)) WITHOUT ROWID;
 `
 
@@ -85,6 +86,22 @@ export class Db {
 
   removeLogin(tokenHash: string): void {
     this.run('DELETE FROM logins WHERE token_hash = ?', tokenHash)
+  }
+
+  // ---- Web push ----
+
+  setPush(device: string, sub: { endpoint: string; p256dh: string; auth: string }, kinds: string[]): void {
+    this.run('INSERT INTO push (device, endpoint, p256dh, auth, kinds, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (device) DO UPDATE SET endpoint = excluded.endpoint, p256dh = excluded.p256dh, auth = excluded.auth, kinds = excluded.kinds',
+      device, sub.endpoint, sub.p256dh, sub.auth, kinds.join(','), Date.now())
+  }
+
+  removePush(device: string): void {
+    this.run('DELETE FROM push WHERE device = ?', device)
+  }
+
+  push(device: string): { endpoint: string; p256dh: string; auth: string; kinds: string[] } | undefined {
+    const r = this.all<{ endpoint: string; p256dh: string; auth: string; kinds: string }>('SELECT * FROM push WHERE device = ?', device)[0]
+    return r && { endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth, kinds: r.kinds.split(',').filter(Boolean) }
   }
 
   // ---- Computers ----

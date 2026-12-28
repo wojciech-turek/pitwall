@@ -17,7 +17,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "build:remote": "vite build --config remote/web/vite.config.ts && vite build --config remote/server/vite.config.ts",
+    "build:remote": "vite build --config remote/web/vite.config.ts && vite build --config remote/web/vite.sw.config.ts && vite build --config remote/server/vite.config.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:host": "node scripts/with-env.mjs PITWALL_SESSION_BACKEND=host -- playwright test",
@@ -56,6 +56,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.2",
     "electron": "^45.1.0",
@@ -65,6 +66,7 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
     "vitest": "^5.0.5",
+    "web-push": "^4.0.0",
     "ws": "^8.23.4"
   }
 }

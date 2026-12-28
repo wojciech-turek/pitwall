@@ -31,6 +31,10 @@ interface State {
   computers: ComputerInfo[]
   /** This browser has keys (it has asked to be trusted at least once). */
   deviceId: string | null
+  /** The server took this device's proof of its key on this connection. */
+  deviceProved: boolean
+  /** The server's public key for web push. */
+  pushKey: string | null
   /** Computers that trust this device. */
   trustedBy: Record<string, true>
   sessions: Record<string, RemoteSession[]>
@@ -39,7 +43,7 @@ interface State {
 }
 
 export const useRemote = create<State>(() => ({
-  phase: 'loading', connected: false, computers: [], deviceId: null, trustedBy: {}, sessions: {}, chats: {}, trust: null
+  phase: 'loading', connected: false, computers: [], deviceId: null, deviceProved: false, pushKey: null, trustedBy: {}, sessions: {}, chats: {}, trust: null
 }))
 const set = useRemote.setState
 const get = useRemote.getState
@@ -54,6 +58,7 @@ const waiting = new Map<number, (m: Extract<ServerToBrowser, { t: 'messages' }> 
 let trustSecret: { computer: string; card: DeviceCard; nonce: string; computerPublic?: string } | null = null
 
 const send = (m: BrowserToServer): void => { if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)) }
+export const sendToServer = send
 
 /** Finds out whether there is an owner and whether this browser is signed in, then connects. */
 export async function start(): Promise<void> {
@@ -89,7 +94,7 @@ function connect(): void {
     for (const done of waiting.values()) done(null)
     waiting.clear()
     // Chats shown stay; each is brought up to date when the connection is back.
-    set((s) => ({ connected: false, chats: Object.fromEntries(Object.entries(s.chats).map(([k, c]) => [k, { ...c, fresh: false, loadingOlder: false }])) }))
+    set((s) => ({ connected: false, deviceProved: false, chats: Object.fromEntries(Object.entries(s.chats).map(([k, c]) => [k, { ...c, fresh: false, loadingOlder: false }])) }))
     // Signed out elsewhere, or the login ran out: the server refuses the connection. Ask it which.
     void call<ServerState>('/api/state').then((s) => { if (!s.signedIn) set({ phase: s.ownerExists ? 'signin' : 'setup' }) }).catch(() => undefined)
       .finally(() => { if (get().phase === 'ready') setTimeout(connect, Math.min(15_000, 500 * 2 ** retry++)) })
@@ -179,13 +184,14 @@ async function onMessage(m: ServerToBrowser): Promise<void> {
   switch (m.t) {
     case 'hello':
       nonce = m.nonce
-      set({ connected: true, computers: m.computers })
+      set({ connected: true, computers: m.computers, pushKey: typeof m.pushKey === 'string' ? m.pushKey : null })
       await proveDevice()
       break
     case 'computers':
       set({ computers: m.computers })
       break
     case 'device':
+      set({ deviceProved: true })
       for (const [computer, grant] of Object.entries(m.grants)) await accept(computer, grant)
       // Trusted before, by a computer that has since removed this device.
       for (const computer of Object.keys(get().trustedBy)) if (!m.grants[computer]) forget(computer, true)

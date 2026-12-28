@@ -444,6 +444,7 @@ async function bootstrap(): Promise<void> {
       press: (id, steps) => mgr.pressKeys(id, steps),
       screen: (id) => mgr.screenOf(id)
     },
+    atComputer: () => !QUIET && powerMonitor.getSystemIdleTime() < 60,
     openExternal: (url) => { if (!QUIET) void shell.openExternal(url) },
     hostName: hostname().replace(/\.(local|lan|home)$/i, '') || 'This computer',
     log: (line) => console.log(line)

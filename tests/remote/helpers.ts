@@ -8,7 +8,7 @@ import {
 } from '@shared/remote/crypto'
 import {
   commandContext, commandFields, deviceAuthFields, keyContext, keyGrantFields, messageContext, resultContext, sessionContext,
-  type BrowserToServer, type ComputerToDevice, type DeviceToComputer, type KeyGrant, type RemoteCommand, type RemoteMessage, type RemoteResult,
+  type BrowserToServer, type ComputerToDevice, type DeviceToComputer, type KeyGrant, type PushPayload, type RemoteCommand, type RemoteMessage, type RemoteResult,
   type RemoteSession, type ServerToBrowser
 } from '@shared/remote/protocol'
 
@@ -52,8 +52,14 @@ export class Peer<In extends { t: string }, Out> {
 }
 
 /** A server with an owner who is signed in with the LOGIN cookie. */
+/** Every web push the server sent (in place of the real push services). `pushStatus` is what they answer. */
+export const pushes: { endpoint: string; payload: PushPayload }[] = []
+export const pushAnswer = { status: 201 }
+
 export async function startServer(dbFile: string): Promise<{ remote: RemoteServer; base: string; url: string }> {
-  const remote = createRemoteServer({ dbFile, origin: ORIGIN })
+  pushes.length = 0
+  pushAnswer.status = 201
+  const remote = createRemoteServer({ dbFile, origin: ORIGIN, pushSend: async (sub, payload) => { pushes.push({ endpoint: sub.endpoint, payload: JSON.parse(payload) as PushPayload }); return pushAnswer.status } })
   await new Promise<void>((done) => remote.server.listen(0, '127.0.0.1', done))
   const base = `127.0.0.1:${(remote.server.address() as AddressInfo).port}`
   remote.db.addPasskey({ id: 'k', publicKey: new Uint8Array([1]), counter: 0, transports: [] })

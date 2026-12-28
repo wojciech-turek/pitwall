@@ -3,12 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { unseal } from '@shared/remote/crypto'
-import { messageContext } from '@shared/remote/protocol'
+import { messageContext, notifyContext, type RemoteNotice } from '@shared/remote/protocol'
 import type { AppSnapshot, SessionView } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import type { RemoteServer } from '../../remote/server/src/app'
 import { normalizeServerUrl, RemoteService, type RemoteDeps } from '../../src/main/remote/service'
-import { ownerPost, startServer, TestDevice, until } from './helpers'
+import { ownerPost, pushAnswer, pushes, startServer, TestDevice, until } from './helpers'
 
 const line = (type: 'user' | 'assistant', text: string): string =>
   `${JSON.stringify({ type, timestamp: '2026-12-28T10:00:00.000Z', message: { content: type === 'user' ? text : [{ type: 'text', text }] } })}\n`
@@ -374,4 +374,64 @@ describe('remote service', () => {
     expect(await device.command(computer, { kind: 'send', session: 's_1', text: 'hi' })).toMatchObject({ refused: expect.stringContaining('too old') })
     expect(calls).toEqual([])
   })
+
+  it('notifies trusted devices that asked for it when a session needs the person, with words only they can read', async () => {
+    let atComputer = false
+    const s = makeService({ atComputer: () => atComputer })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    const stranger = await TestDevice.create(base, 'Stranger')
+    const sub = (name: string): { endpoint: string; p256dh: string; auth: string } => ({ endpoint: `https://web.push.apple.com/${name}`, p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) })
+    device.peer.send({ t: 'push', subscription: sub('phone'), kinds: ['needs'] })
+    stranger.peer.send({ t: 'push', subscription: sub('stranger'), kinds: ['needs', 'done'] })
+    // An address that isn't a push service's is refused: the server sends nowhere else.
+    stranger.peer.send({ t: 'push', subscription: { ...sub('x'), endpoint: 'https://internal.example/hook' } })
+    expect((await stranger.peer.next('error')).message).toMatch(/not one this server sends to/)
+    await until('subscription stored', () => remote.db.push(device.id))
+
+    setSnapshot([session('s_1', 'Fix login', { status: 'working' }), session('s_2', 'Second')])
+    await new Promise((done) => setTimeout(done, 1200))
+    expect(pushes).toEqual([])
+    setSnapshot([session('s_1', 'Fix login', { status: 'needs_you', needsInput: 'question' }), session('s_2', 'Second')])
+    await until('a push', () => pushes.length === 1)
+    // Only to the trusted device, and the server's copy says nothing.
+    expect(pushes[0].endpoint).toBe('https://web.push.apple.com/phone')
+    expect(JSON.stringify(pushes[0].payload)).not.toMatch(/Fix login|question/)
+    const p = pushes[0].payload
+    expect(p.grant.device).toBe(device.id)
+    await device.accept(computer, p.grant)
+    const notice = JSON.parse(await unseal(device.keys.get(computer)!, notifyContext(computer, p.n), p.sealed)) as RemoteNotice
+    expect(notice).toEqual({ session: 's_1', title: 'Fix login', text: 'Asked you a question', kind: 'needs' })
+
+    // A session finishing is told only to devices that asked for that.
+    setSnapshot([session('s_1', 'Fix login', { status: 'working' }), session('s_2', 'Second')])
+    await new Promise((done) => setTimeout(done, 1200))
+    setSnapshot([session('s_1', 'Fix login', { status: 'unread', lastMessage: 'All done.' }), session('s_2', 'Second')])
+    await new Promise((done) => setTimeout(done, 1300))
+    expect(pushes).toHaveLength(1)
+    device.peer.send({ t: 'push', subscription: sub('phone'), kinds: ['needs', 'done'] })
+    await until('kinds stored', () => remote.db.push(device.id)?.kinds.length === 2)
+    setSnapshot([session('s_1', 'Fix login', { status: 'working' }), session('s_2', 'Second')])
+    await new Promise((done) => setTimeout(done, 1200))
+    setSnapshot([session('s_1', 'Fix login', { status: 'unread', lastMessage: 'All done.' }), session('s_2', 'Second')])
+    await until('a second push', () => pushes.length === 2)
+    const done = JSON.parse(await unseal(device.keys.get(computer)!, notifyContext(computer, pushes[1].payload.n), pushes[1].payload.sealed)) as RemoteNotice
+    expect(done).toMatchObject({ text: 'All done.', kind: 'done' })
+
+    // At the computer: the phone is left in peace.
+    atComputer = true
+    setSnapshot([session('s_1', 'Fix login', { status: 'needs_you', needsInput: 'permission' }), session('s_2', 'Second')])
+    await new Promise((done) => setTimeout(done, 1300))
+    expect(pushes).toHaveLength(2)
+
+    // The push service says the subscription is gone: the server forgets it.
+    atComputer = false
+    pushAnswer.status = 410
+    setSnapshot([session('s_1', 'Fix login', { status: 'working' }), session('s_2', 'Second')])
+    await new Promise((done) => setTimeout(done, 1200))
+    setSnapshot([session('s_1', 'Fix login', { status: 'needs_you', needsInput: 'permission' }), session('s_2', 'Second')])
+    await until('subscription dropped', () => !remote.db.push(device.id))
+  }, 20_000)
 })
