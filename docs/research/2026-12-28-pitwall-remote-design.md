@@ -39,7 +39,7 @@ Defaults I chose where nothing was said (each is easy to change):
 │ Website              │  HTTPS │ Sign-in (passkey)    │  WSS   │ Pitwall (Mac or Windows) │
 │  session list, chats │◄──────►│ Stores sealed chats  │◄──────►│  Remote switch           │
 │  device key (signs   │  live  │ Passes commands on   │ opened │  uploader                │
-│  commands)           │ updates│ Sends web push       │ by the │  trusted-device list     │
+│  commands)           │ updates│ Can't read them     │ by the │  trusted-device list     │
 └──────────────────────┘        └──────────────────────┘ computer│  checks every command    │
                                                                 └──────────────────────────┘
 ```
