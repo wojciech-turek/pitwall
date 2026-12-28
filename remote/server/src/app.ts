@@ -89,7 +89,9 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
   const secure = origin.protocol === 'https:'
 
   if (!db.meta('owner_handle')) db.setMeta('owner_handle', token(16))
-  let setupToken: string | null = db.passkeys().length ? null : token(24)
+  // The setup link stays the same across restarts until it is used.
+  let setupToken: string | null = db.passkeys().length ? null : (db.meta('setup_token') || token(24))
+  if (setupToken) db.setMeta('setup_token', setupToken)
 
   const flows = new Map<string, { challenge: string; expiresAt: number }>()
   const links = new Map<string, Link>()
@@ -222,7 +224,7 @@ export function createRemoteServer(cfg: RemoteServerConfig): RemoteServer {
       const c = v.registrationInfo.credential
       db.addPasskey({ id: c.id, publicKey: new Uint8Array(c.publicKey), counter: c.counter, transports: c.transports ?? [] })
       // The setup link works once. After this there is no way to register without being signed in.
-      if (setupToken) { setupToken = null; log('The owner is registered. The setup link no longer works.') }
+      if (setupToken) { setupToken = null; db.setMeta('setup_token', ''); log('The owner is registered. The setup link no longer works.') }
       startLogin(res)
       return { ok: true }
     }

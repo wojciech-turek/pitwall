@@ -17,6 +17,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "build:remote": "vite build --config remote/web/vite.config.ts && vite build --config remote/server/vite.config.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "test:e2e:host": "node scripts/with-env.mjs PITWALL_SESSION_BACKEND=host -- playwright test",
