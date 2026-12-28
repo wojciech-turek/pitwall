@@ -6,11 +6,13 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; }
+/* --app-height follows the keyboard (main.tsx): the message box stays above it. */
+#root { height: var(--app-height, 100dvh); margin: 0; }
 body { background: var(--bg-app); color: var(--text); font-family: var(--font-ui); font-size: 15px; line-height: 1.4; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
 h1, h2, h3, p { margin: 0; }
 a { color: inherit; text-decoration: none; }
-button, input { font: inherit; color: inherit; }
+button, input, textarea { font: inherit; color: inherit; }
 button { min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-elevated); cursor: pointer; }
 button:hover { background: var(--bg-hover); }
 button:disabled { opacity: .55; cursor: default; }
@@ -109,3 +111,41 @@ button.primary:hover { filter: brightness(1.08); }
 .block h3 { font-size: 13px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: .05em; }
 .line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--bg-panel); border: 1px solid var(--border); }
 .line-main { flex: 1; min-width: 0; font-weight: 600; }
+
+/* ---------- the bottom of a chat: write, answer, press ---------- */
+.empty.grow { flex: 1; }
+.chat-end { height: 10px; }
+.msg.pending .bubble { opacity: .6; }
+.pending-note { display: block; margin-top: 2px; color: var(--text-faint); font-size: 12px; }
+.dock { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); border-top: 1px solid var(--border); background: var(--bg-sidebar); }
+.dock > * { width: 100%; max-width: 828px; margin-left: auto; margin-right: auto; }
+.dock-note { color: var(--text-muted); font-size: 13px; }
+.dock-error { color: var(--exited); font-size: 14px; }
+.composer { display: flex; align-items: flex-end; gap: 8px; }
+/* 16px: a smaller text box makes iOS zoom the page when it is tapped. */
+.composer textarea, .other { flex: 1; min-width: 0; min-height: 44px; padding: 10px 14px; border-radius: 22px; border: 1px solid var(--line); background: var(--bg-app); font-size: 16px; line-height: 1.4; resize: none; outline-offset: 0; }
+.other { border-radius: 12px; }
+.composer textarea::placeholder, .other::placeholder { color: var(--text-faint); }
+.send { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--accent); border-color: var(--accent); color: #1c1508; }
+.send:disabled { background: var(--bg-elevated); border-color: var(--line); color: var(--text-faint); opacity: 1; }
+button.link { min-height: 44px; padding: 0 6px; border: 0; background: none; color: var(--accent); }
+button.link:hover { background: none; text-decoration: underline; }
+.dock.question, .dock.terminal { max-height: 70%; overflow-y: auto; }
+.question-step { color: var(--text-muted); font-size: 13px; }
+.question-text { font-weight: 600; }
+.options { display: flex; flex-direction: column; gap: 8px; }
+.option { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 14px; text-align: left; border-radius: 12px; }
+.option.on { border-color: var(--accent); background: #2a2218; }
+.mark { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--text-muted); }
+.mark.box { border-radius: 5px; }
+.option.on .mark { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 0 45%, transparent 50%); }
+.option.on .mark.box { background: var(--accent); }
+.option-text { display: flex; flex-direction: column; min-width: 0; }
+.option-more { color: var(--text-muted); font-size: 13px; }
+.question-actions { display: flex; align-items: center; gap: 8px; }
+.question-actions .spacer { flex: 1; }
+.terminal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.screen { margin: 0; max-height: 34vh; min-height: 88px; overflow: auto; padding: 10px; border-radius: 10px; background: #0f0e0d; border: 1px solid var(--border); color: var(--text-soft); font-family: var(--font-mono); font-size: 11px; line-height: 1.35; white-space: pre; -webkit-overflow-scrolling: touch; }
+.keys { display: flex; flex-wrap: wrap; gap: 8px; }
+.key { flex: 1; min-width: 44px; padding: 0 8px; font-family: var(--font-mono); font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) { .option, .send { transition: background-color .12s, border-color .12s; } }

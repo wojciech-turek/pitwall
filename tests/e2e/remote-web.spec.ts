@@ -33,6 +33,22 @@ let transcript: string
 let snap: AppSnapshot
 const snapListeners = new Set<() => void>()
 const opened: string[] = []
+let questions: string
+/** What the website made the computer do. */
+const did: unknown[] = []
+const setSessions = (change: (s: SessionView) => SessionView): void => {
+  snap = { ...snap, sessions: snap.sessions.map(change) }
+  for (const cb of [...snapListeners]) cb()
+}
+const PROMPT = ` Bash command
+
+   pnpm test
+   Run the tests
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for pnpm test
+   3. No, and tell Claude what to do differently (esc)`
 
 const freePort = (): Promise<number> => new Promise((done) => {
   const s = createServer()
@@ -74,7 +90,22 @@ test.beforeAll(async () => {
     secrets: { protect: (t) => t, reveal: (t) => t },
     snapshot: () => snap,
     onSnapshot: (cb) => { snapListeners.add(cb); return () => { snapListeners.delete(cb) } },
-    transcriptOf: async (v) => (v.id === 's_1' ? transcript : null),
+    transcriptOf: async (v) => (v.id === 's_1' ? transcript : v.id === 's_4' ? questions : null),
+    // Stands in for Pitwall's session manager: the same refusals, and the session reacts as a real one would.
+    actions: {
+      send: async (id, text) => {
+        const s = snap.sessions.find((x) => x.id === id)!
+        if (s.status !== 'read' && s.status !== 'unread') throw new Error(`${s.title} is busy (${s.status}); wait for it first.`)
+        did.push(['send', id, text])
+        await appendFile(transcript, line('user', text))
+        setSessions((x) => (x.id === id ? { ...x, status: 'working', lastActivityAt: Date.now() } : x))
+      },
+      press: async (id, steps) => {
+        did.push(['press', id, steps])
+        setSessions((x) => (x.id === id ? { ...x, status: 'working', needsInput: undefined } : x))
+      },
+      screen: async () => PROMPT
+    },
     openExternal: (u) => { opened.push(u) },
     hostName: 'Test Mac', pollMs: 200
   })
@@ -197,6 +228,88 @@ test('an agent reply with HTML in it is shown as text and runs nothing', async (
   await expect(page.getByText('<img src=x onerror=')).toBeVisible()
   expect(await page.evaluate('window.hacked')).toBeUndefined()
   expect(await page.locator('.msg img, .msg script').count()).toBe(0)
+})
+
+test('a message written on the phone reaches the session and shows in the chat', async () => {
+  const box = page.getByRole('textbox', { name: 'Message Claude' })
+  const send = page.getByRole('button', { name: 'Send' })
+  await expect(send).toBeDisabled()
+  await box.fill('please also add tests')
+  await page.screenshot({ path: join(SCREENS, 'remote-web-compose.png') })
+  await send.click()
+  await expect.poll(() => did).toEqual([['send', 's_1', 'please also add tests']])
+  await expect(page.locator('.msg.user').getByText('please also add tests')).toBeVisible()
+  await expect(box).toHaveValue('')
+  // The session is working now: nothing more can be sent until it is done.
+  await expect(page.getByText('Claude is working. You can send when it is done.')).toBeVisible()
+  await box.fill('and one more')
+  await expect(send).toBeDisabled()
+  await box.fill('')
+  setSessions((x) => (x.id === 's_1' ? { ...x, status: 'unread' } : x))
+  await expect(page.getByText('Claude is working.')).toHaveCount(0)
+})
+
+test('what the computer refuses is said in its words', async () => {
+  // The session started working on the computer a moment before Send was tapped.
+  const box = page.getByRole('textbox', { name: 'Message Claude' })
+  await box.fill('are you there?')
+  snap = { ...snap, sessions: snap.sessions.map((x) => (x.id === 's_1' ? { ...x, status: 'working' as const } : x)) }
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Fix login is busy (working); wait for it first.')
+  // What was written is kept.
+  await expect(box).toHaveValue('are you there?')
+  await box.fill('')
+  setSessions((x) => (x.id === 's_1' ? { ...x, status: 'unread' } : x))
+  expect(did).toHaveLength(1)
+})
+
+test('a permission prompt shows what the terminal shows, and the keys that answer it', async () => {
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByText('Asset pipeline cleanup').click()
+  await expect(page.getByText('It is asking for permission.')).toBeVisible()
+  await expect(page.locator('.screen')).toContainText('Do you want to proceed?')
+  await page.screenshot({ path: join(SCREENS, 'remote-web-permission.png') })
+  await page.getByRole('button', { name: 'Press 1' }).click()
+  await expect.poll(() => did.at(-1)).toEqual(['press', 's_3', [{ keys: ['1'] }]])
+  // Answered: the session works on, and the message box is back.
+  await expect(page.getByRole('textbox', { name: 'Message Claude' })).toBeVisible()
+})
+
+test('a question with choices is answered with buttons', async () => {
+  questions = join(dir, 'questions.jsonl')
+  const ask = { type: 'tool_use', id: 'toolu_q1', name: 'AskUserQuestion', input: { questions: [
+    { question: 'Which database should the tests use?', header: 'Database', multiSelect: false, options: [{ label: 'SQLite', description: 'In memory, fast' }, { label: 'Postgres', description: 'Like production' }] },
+    { question: 'Which suites should run?', header: 'Suites', multiSelect: true, options: [{ label: 'Unit' }, { label: 'End to end' }, { label: 'Lint' }] }
+  ] } }
+  await writeFile(questions, line('user', 'set up the tests') + `${JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'Two things to settle first.' }, ask] } })}\n`)
+  snap = { ...snap, sessions: [...snap.sessions, session('s_4', 'Test setup', { status: 'needs_you', needsInput: 'question', lastMessage: 'Two things to settle first.' })] }
+  for (const cb of [...snapListeners]) cb()
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByText('Test setup').click()
+  await expect(page.getByText('Question 1 of 2 · Database')).toBeVisible()
+  const next = page.getByRole('button', { name: 'Next' })
+  await expect(next).toBeDisabled()
+  await page.getByRole('radio', { name: /Postgres/ }).click()
+  await expect(page.getByText('Two things to settle first.')).toBeVisible()
+  await expect(page.getByText('Asked: Which database should the tests use?')).toBeVisible()
+  await page.screenshot({ path: join(SCREENS, 'remote-web-question.png') })
+  await next.click()
+  await expect(page.getByText('Which suites should run?')).toBeVisible()
+  await page.getByRole('checkbox', { name: 'Unit' }).click()
+  await page.getByRole('checkbox', { name: 'Something else' }).click()
+  await page.getByRole('textbox', { name: 'Your answer' }).fill('the smoke test')
+  await page.getByRole('button', { name: 'Send answer' }).click()
+  await expect.poll(() => did.at(-1)).toEqual(['press', 's_4', [
+    { keys: ['2'] },
+    { keys: ['1'] }, { keys: ['4'] }, { text: 'the smoke test' }, { keys: ['Enter'] }, { keys: ['Enter'] },
+    { keys: ['Enter'] }
+  ]])
+  await expect(page.getByRole('textbox', { name: 'Message Claude' })).toBeVisible()
+  snap = { ...snap, sessions: snap.sessions.filter((x) => x.id !== 's_4') }
+  for (const cb of [...snapListeners]) cb()
+  await page.getByRole('link', { name: 'All sessions' }).click()
+  await page.getByText('Fix login').click()
+  await expect(page.getByText('please also add tests')).toBeVisible()
 })
 
 test('a browser that is not signed in gets the sign-in page and no data', async () => {

@@ -5,6 +5,7 @@ import type { ComputerInfo, RemoteSession } from '@shared/remote/protocol'
 import Markdown from '../../../src/renderer/src/components/Markdown'
 import { askTrust, closeTrust, loadOlder, openChat, signOut, start, useRemote, type ChatItem } from './client'
 import { chatKey } from './device'
+import { Dock } from './dock'
 import { call } from './http'
 
 // ---- Small things ----
@@ -266,9 +267,12 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
   const [atBottom, setAtBottom] = useState(true)
   const [unseen, setUnseen] = useState(false)
   const anchor = useRef<number | null>(null)
+  const online = useRemote((s) => !!s.computers.find((c) => c.id === computer)?.online)
+  /** A message sent from here that the computer has not yet shown in the chat. */
+  const [pending, setPending] = useState<{ text: string; after: number } | null>(null)
 
   useEffect(() => { if (trusted && connected) void openChat(computer, session) }, [computer, session, trusted, connected])
-  useEffect(() => { anchor.current = null; setUnseen(false) }, [k])
+  useEffect(() => { anchor.current = null; setUnseen(false); setPending(null) }, [k])
 
   const items = chat?.items ?? []
   if (anchor.current === null && items.length) anchor.current = items[0].seq
@@ -279,6 +283,18 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
     if (lastSeq > seenLast.current && !atBottom && seenLast.current >= 0) setUnseen(true)
     seenLast.current = lastSeq
   }, [lastSeq, atBottom])
+
+  useEffect(() => {
+    if (!pending) return
+    if (items.some((m) => m.seq > pending.after && m.role === 'user')) { setPending(null); return }
+    const t = setTimeout(() => setPending(null), 45_000)
+    return () => clearTimeout(t)
+  }, [pending, items])
+  const sent = useCallback((text: string) => {
+    setPending({ text, after: lastSeq })
+    setTimeout(() => list.current?.scrollToIndex({ index: 'LAST', align: 'end' }), 50)
+  }, [lastSeq])
+  const footer = useCallback(() => (pending ? <div className="msg user pending"><div className="bubble">{pending.text}</div><span className="pending-note">Sending…</span></div> : <div className="chat-end" />), [pending])
 
   const older = useCallback(() => void loadOlder(computer, session), [computer, session])
   const st = info ? STATUS[info.status] ?? STATUS.read : null
@@ -297,7 +313,7 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
       ) : !chat ? (
         <div className="empty"><p>Loading…</p></div>
       ) : !items.length ? (
-        <div className="empty"><p>{chat.fresh ? 'No messages yet.' : 'Loading…'}</p></div>
+        <div className="empty grow"><p>{chat.fresh ? 'No messages yet.' : 'Loading…'}</p>{pending && <p className="muted">Sending…</p>}</div>
       ) : (
         <div className="chat-body">
           <Virtuoso
@@ -305,13 +321,14 @@ function Chat({ computer, session, wide }: { computer: string; session: string; 
             alignToBottom followOutput={(bottom) => (bottom ? 'auto' : false)} startReached={older} increaseViewportBy={600}
             atBottomThreshold={60} atBottomStateChange={(b) => { setAtBottom(b); if (b) setUnseen(false) }}
             computeItemKey={(_i, m) => m.seq} itemContent={(_i, m) => <MessageView m={m} />}
-            components={{ Header: () => <div className="chat-top">{chat.loadingOlder ? 'Loading older messages…' : chat.more ? '' : 'The start of what is kept here.'}</div> }}
+            components={{ Header: () => <div className="chat-top">{chat.loadingOlder ? 'Loading older messages…' : chat.more ? '' : 'The start of what is kept here.'}</div>, Footer: footer }}
           />
           {unseen && (
             <button className="new-messages" onClick={() => { list.current?.scrollToIndex({ index: 'LAST', behavior: 'smooth' }); setUnseen(false) }}>New messages</button>
           )}
         </div>
       )}
+      {trusted && chat && <Dock id={k} computer={computer} session={session} info={info} items={items} online={online} onSent={sent} />}
     </div>
   )
 }

@@ -87,7 +87,7 @@ export class SessionManager {
   private sweepTimer: NodeJS.Timeout | null = null
   private sweeping = false
   /** The pause after each key pressKeys presses (ms): a prompt redraws before it takes the next. */
-  keyGapMs = 150
+  keyGapMs = 250
   /** How often running subagents are checked for an end Claude didn't report (set before init). */
   sweepMs = SWEEP_MS
   private unsubStore: (() => void) | null = null

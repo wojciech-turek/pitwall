@@ -35,8 +35,8 @@ export default function RemoteDialog(): React.JSX.Element | null {
     <Dialog title="Remote" testId="remote-dialog" onClose={closeDialog} width={520}>
       <div className="form remote">
         <p className="muted-text help">
-          See this computer's sessions and read their chats from a website, on devices you approve here. Chats are sealed on
-          this computer before they leave it; the server can't read them.
+          See this computer's sessions from a website, read their chats, send them messages and answer their questions, on
+          devices you approve here. Chats are sealed on this computer before they leave it; the server can't read them.
         </p>
         {!v.linked && !v.linking && (
           <form className="form" onSubmit={(e) => { e.preventDefault(); void run(() => window.pitwall.remoteLink(server ?? v.serverUrl, name ?? v.computerName)) }}>
@@ -103,6 +103,19 @@ export default function RemoteDialog(): React.JSX.Element | null {
                 </div>
               ))}
             </div>
+            {v.activity.length > 0 && (
+              <div className="settings-updates">
+                <strong className="remote-heading">What they did here</strong>
+                <div className="remote-activity" data-testid="remote-activity">
+                  {v.activity.slice(0, 20).map((a, i) => (
+                    <div key={`${a.at}-${i}`} className="remote-device">
+                      <span className="remote-device-name">{a.text}</span>
+                      <span className="settings-note plain">{a.device} · {new Date(a.at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="settings-updates">
               {confirmUnlink ? (
                 <div className="remote-row">

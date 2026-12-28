@@ -1,8 +1,8 @@
 import { create } from 'zustand'
-import { b64, randomBytes, sign, trustCode, trustCommit, unseal, unwrapContentKey, verify, type DeviceCard } from '@shared/remote/crypto'
+import { b64, randomBytes, seal, sign, trustCode, trustCommit, unseal, unwrapContentKey, verify, type DeviceCard } from '@shared/remote/crypto'
 import {
-  deviceAuthFields, keyContext, keyGrantFields, messageContext, PAGE, sessionContext,
-  type BrowserToServer, type ComputerInfo, type ComputerToDevice, type KeyGrant, type RemoteMessage, type RemoteSession,
+  commandContext, commandFields, deviceAuthFields, keyContext, keyGrantFields, messageContext, PAGE, resultContext, sessionContext,
+  type BrowserToServer, type ComputerInfo, type ComputerToDevice, type KeyGrant, type RemoteCommand, type RemoteMessage, type RemoteResult, type RemoteSession,
   type SealedMessage, type SealedSession, type ServerState, type ServerToBrowser
 } from '@shared/remote/protocol'
 import { cachedMessages, cacheMessages, chatKey, createDevice, deviceLabel, dropCache, loadDevice, saveDevice, type Device } from './device'
@@ -151,7 +151,7 @@ async function openMessages(computer: string, session: string, items: SealedMess
   const out = await Promise.all(items.map(async (m): Promise<ChatItem | null> => {
     try {
       const v = JSON.parse(await unseal(key, messageContext(computer, session, m.seq), m.sealed)) as RemoteMessage
-      return { seq: m.seq, at: m.at, role: v.role, text: String(v.text ?? ''), cut: v.cut }
+      return { seq: m.seq, at: m.at, role: v.role, text: String(v.text ?? ''), cut: v.cut, question: v.question }
     } catch {
       return null // sealed with a key this device no longer has
     }
@@ -219,7 +219,8 @@ async function onMessage(m: ServerToBrowser): Promise<void> {
       forget(m.computer, false)
       break
     case 'from-computer':
-      await onTrustMessage(m.computer, m.msg)
+      if (m.msg.t === 'command-done') await onCommandDone(m.computer, m.msg)
+      else await onTrustMessage(m.computer, m.msg)
       break
     case 'error':
       if (m.req !== undefined) { waiting.get(m.req)?.(null); waiting.delete(m.req) }
@@ -281,6 +282,45 @@ export async function loadOlder(computer: string, session: string): Promise<void
   })
 }
 
+// ---- Doing things on a computer ----
+
+const commands = new Map<string, { computer: string; done: (r: RemoteResult) => void }>()
+
+/**
+ * Asks a computer that trusts this device to do something in a session. The request is sealed with that computer's
+ * key and signed by this device, so the server can neither read it nor make one up. Always answers; `ok: false`
+ * comes with a sentence saying why.
+ */
+export async function command(computer: string, cmd: RemoteCommand): Promise<RemoteResult> {
+  const key = keys.get(computer)
+  if (!device || !key) return { ok: false, error: "This device isn't trusted by that computer." }
+  if (ws?.readyState !== WebSocket.OPEN) return { ok: false, error: 'Not connected. Try again in a moment.' }
+  if (!get().computers.find((c) => c.id === computer)?.online) return { ok: false, error: 'That computer is offline.' }
+  const id = b64(randomBytes(12))
+  const at = Date.now()
+  const sealed = await seal(key, commandContext(computer, device.id, id), JSON.stringify(cmd))
+  const signature = await sign(device.sign.privateKey, commandFields(computer, device.id, id, at, sealed))
+  return new Promise((done) => {
+    commands.set(id, { computer, done })
+    send({ t: 'to-computer', computer, msg: { t: 'command', device: device!.id, id, at, sealed, signature } })
+    setTimeout(() => { if (commands.delete(id)) done({ ok: false, error: "The computer didn't answer. Check there that it was done before trying again." }) }, 20_000)
+  })
+}
+
+async function onCommandDone(computer: string, msg: Extract<ComputerToDevice, { t: 'command-done' }>): Promise<void> {
+  const waiting = commands.get(msg.id)
+  if (!waiting || waiting.computer !== computer) return
+  commands.delete(msg.id)
+  if ('refused' in msg) { waiting.done({ ok: false, error: String(msg.refused).slice(0, 300) }); return }
+  const key = keys.get(computer)
+  try {
+    const r = JSON.parse(await unseal(key!, resultContext(computer, device!.id, msg.id), msg.sealed)) as RemoteResult
+    waiting.done({ ok: r.ok === true, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined })
+  } catch {
+    waiting.done({ ok: false, error: "The computer's answer could not be read." })
+  }
+}
+
 // ---- Being trusted ----
 
 /** Asks a computer to trust this browser. Pitwall there shows a code; so does this page; the person compares. */
@@ -307,7 +347,7 @@ export function closeTrust(): void {
   set({ trust: null })
 }
 
-async function onTrustMessage(computer: string, msg: ComputerToDevice): Promise<void> {
+async function onTrustMessage(computer: string, msg: Exclude<ComputerToDevice, { t: 'command-done' }>): Promise<void> {
   const t = trustSecret
   if (!t || t.computer !== computer || !device) return
   if (msg.t === 'trust-reply') {

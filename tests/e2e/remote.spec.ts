@@ -123,6 +123,24 @@ test("the session's Claude transcript reaches the device as its chat", async () 
   expect((await device.history(computer, sessionId)).map((m) => [m.role, m.text])).toEqual([['user', 'round half up'], ['assistant', 'Done: totals now round half up.']])
 })
 
+test('a message from the trusted device is typed into the session; the app records it', async () => {
+  // The session may still be busy with what was typed above: the app refuses until its agent is idle.
+  await waitFor(async () => (await device.command(computer, { kind: 'send', session: sessionId, text: 'ship it from the phone' }) as { ok?: boolean }).ok === true, 30_000, 'the message to be taken')
+  await waitFor(async () => (await paneText(e, sessionId)).includes('ship it from the phone'), 10_000, 'the text in the terminal')
+  const screen = await device.command(computer, { kind: 'screen', session: sessionId }) as { ok: boolean; screen?: string }
+  expect(screen.ok).toBe(true)
+  expect(screen.screen).toContain('ship it from the phone')
+  // Keys are only pressed while the session waits for an answer.
+  await waitFor(async () => {
+    const r = await device.command(computer, { kind: 'keys', session: sessionId, keys: ['1'] }) as { ok: boolean; error?: string }
+    return r.ok === false && /isn't waiting for an answer/.test(r.error ?? '')
+  }, 20_000, 'keys refused')
+  await page.getByTestId('remote-pill').click()
+  await expect(page.getByTestId('remote-activity')).toContainText('Sent a message to Fix tax rounding')
+  await shot(page, 'remote-5-activity')
+  await page.getByTestId('remote-dialog').getByRole('button', { name: 'Close' }).click()
+})
+
 test('a refused device gets nothing; removing a trusted one locks it out', async () => {
   const other = await TestDevice.create(base, 'Windows PC · Edge')
   await other.askTrust(computer)

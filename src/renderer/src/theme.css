@@ -454,6 +454,7 @@ input[type="checkbox"] { flex: none; width: 14px; height: 14px; margin: 0; paddi
 .remote-device { display: flex; align-items: center; gap: 10px; min-height: 30px; }
 .remote-device-name { font-size: 12.5px; margin-right: auto; }
 .remote-device .btn.small { align-self: center; }
+.remote-activity { max-height: 150px; overflow-y: auto; }
 .settings-note.plain { margin-left: 0; }
 .remote-pill { -webkit-app-region: no-drag; flex: none; height: 22px; padding: 0 10px; border-radius: 11px; border: 1px solid color-mix(in srgb, var(--st-unread) 45%, transparent); background: color-mix(in srgb, var(--st-unread) 12%, transparent); color: var(--st-unread); font: inherit; font-size: 11.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .remote-pill.waiting { border-color: color-mix(in srgb, var(--st-needs) 45%, transparent); background: color-mix(in srgb, var(--st-needs) 12%, transparent); color: var(--st-needs); }
