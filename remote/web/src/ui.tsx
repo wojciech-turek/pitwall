@@ -343,6 +343,13 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
   const { computers, trustedBy, deviceId } = useRemote()
   const [added, setAdded] = useState('')
   const [error, setError] = useState('')
+  const [removing, setRemoving] = useState('')
+  /** Forgets a computer on the server: what it stored here is deleted, and Pitwall there has to be linked again. */
+  const removeComputer = async (id: string): Promise<void> => {
+    setError('')
+    try { await call('/api/computers/remove', { computer: id }) } catch (e) { setError(errorText(e)) }
+    setRemoving('')
+  }
   const addPasskey = async (): Promise<void> => {
     setError('')
     setAdded('')
@@ -372,6 +379,12 @@ function Devices({ wide }: { wide: boolean }): React.JSX.Element {
               {trustedBy[c.id] ? <span className="status tone-unread">Trusted</span>
                 : c.online ? <button onClick={() => void askTrust(c.id)}>Trust this device</button>
                   : <span className="status tone-read">Remote is off there</span>}
+              {removing === c.id ? (
+                <span className="line confirm">
+                  <button className="danger" onClick={() => void removeComputer(c.id)}>Remove {c.name}</button>
+                  <button onClick={() => setRemoving('')}>Keep</button>
+                </span>
+              ) : <button className="link" aria-label={`Remove ${c.name}`} onClick={() => setRemoving(c.id)}>Remove…</button>}
             </div>
           ))}
           {deviceId && <p className="muted small">This device's id: {deviceId}. To remove it, use Settings, Remote in Pitwall on the computer.</p>}

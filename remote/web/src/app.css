@@ -160,3 +160,5 @@ button.link:hover { background: none; text-decoration: underline; }
 .segments button.on { border-color: var(--accent); background: #2a2218; color: var(--accent); font-weight: 600; }
 .computer-head .computer-name { margin-right: auto; }
 .computer-head .icon-button.plain { margin: -6px -6px -6px 0; color: var(--accent); }
+button.danger { border-color: var(--exited); color: var(--exited); }
+.line .confirm { flex-basis: 100%; padding: 0; border: 0; background: none; }

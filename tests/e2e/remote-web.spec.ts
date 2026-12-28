@@ -413,3 +413,14 @@ test('turning Remote off shows the computer as off', async () => {
   await service.setOn(false)
   await expect(page.getByText('Remote is off there')).toBeVisible()
 })
+
+test('a computer is removed from the website: the server forgets it and what it stored', async () => {
+  await page.goto(`${url}/devices`)
+  await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
+  await page.getByRole('button', { name: 'Keep' }).click()
+  expect(remote.db.computers()).toHaveLength(1)
+  await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
+  await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
+  await expect(page.getByText('No computer is linked yet.')).toBeVisible()
+  expect(remote.db.computers()).toEqual([])
+})
