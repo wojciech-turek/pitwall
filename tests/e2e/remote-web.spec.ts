@@ -160,7 +160,7 @@ test('a chat opens at its newest message, loads older ones on scrolling up, and 
   // Scrolling up fetches page after page until the start.
   const scroller = page.locator('.chat-scroll')
   await expect.poll(async () => {
-    await scroller.evaluate((el) => { el.scrollTop = 0 })
+    await scroller.evaluate((el) => { (el as unknown as { scrollTop: number }).scrollTop = 0 })
     return page.getByText('question 1', { exact: true }).count()
   }, { timeout: 30_000 }).toBe(1)
   await expect(page.getByText('The start of what is kept here.')).toBeVisible()
@@ -195,7 +195,7 @@ test('an agent reply with HTML in it is shown as text and runs nothing', async (
   snap = { ...snap, sessions: snap.sessions.map((s) => (s.id === 's_1' ? { ...s, lastActivityAt: Date.now() + 1 } : s)) }
   for (const cb of [...snapListeners]) cb()
   await expect(page.getByText('<img src=x onerror=')).toBeVisible()
-  expect(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked)).toBeUndefined()
+  expect(await page.evaluate('window.hacked')).toBeUndefined()
   expect(await page.locator('.msg img, .msg script').count()).toBe(0)
 })
 
