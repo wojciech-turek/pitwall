@@ -106,7 +106,7 @@ Received and acted on:
 | Command | How Pitwall carries it out |
 |---|---|
 | Send a message | `sendText(id, text)`, which already refuses unless the session is idle at its prompt |
-| Answer a permission or question | New. First version: send the matching keys to the session's terminal (`sendKeys`), checked against the screen (`capture`). To verify: whether Claude Code's permission hook can return the decision itself, which would be sturdier than keys. |
+| Answer a permission or question | New. Pitwall reads the session's screen (`capture`), sends the options to the website, and presses the matching keys (`sendKeys`) once it has checked the screen still shows the same request. Decided: this one way for every agent. It is mostly Codex that asks, since Claude sessions run in auto mode, and keys work for both. |
 | Start a session | `manager.start(...)`, in an existing folder only |
 
 ## Linking a computer to the account
@@ -136,7 +136,7 @@ How a device becomes trusted:
    themselves from the public keys, so if the server swapped a key on the way, the codes differ.
 4. You compare and approve in Pitwall. Pitwall adds the device to its own trusted list, kept on the computer. The
    server has no way to add a device.
-5. Trust lasts 30 days or until removed, as chosen. Each other computer asks for its own confirmation the next time
+5. Trust lasts until you remove the device. (A 30-day limit can be chosen instead, for a borrowed device.) Each other computer asks for its own confirmation the next time
    you sit at it.
 
 Removing a device in Pitwall takes effect at once, because Pitwall is the one that checks.
@@ -199,9 +199,16 @@ or environment variables, archiving, adding folders, linking or trusting devices
 | A session runs in bypass mode | It is used from the website as at the desk: a message from a trusted device runs without further questions. Decided: no special rule for bypass sessions. The trusted-device check is the guard. |
 | The website's own code is tampered with (someone breaks into the server and changes it) | It could read chats and misuse a trusted device's key while that page is open on the device. This is the limit of a website compared with an app. The Face ID step on approvals and the activity list are the guards. Keeping the server patched and reachable only by SSH key matters for this reason. |
 
-Known risk to test early: iOS can clear a website's storage if the site isn't used for a while, which would drop
-the device key. A site added to the Home Screen is treated better. Losing the key only means approving the device
-again.
+### Keeping the iPhone trusted
+
+The phone should stay trusted without attention. What the design does for that:
+
+- Trust has no end date by default.
+- The site is used from the Home Screen (needed for push anyway). iOS doesn't clear a Home Screen web app's storage
+  the way it can for a site opened in Safari.
+- The site asks the browser for persistent storage on first use.
+- If the key is lost all the same (the web app deleted from the Home Screen, the phone restored), the phone shows
+  "Ask to be trusted again", and the request waits in Pitwall until you are next at a computer. Nothing else is lost.
 
 ## The server
 
@@ -246,7 +253,7 @@ device?" dialog, and a one-page security summary.
 |---|---|---|
 | 1 | The Hetzner server, sign-in, link a computer, the Remote switch with auto-off, trusted devices, encrypted session list and Claude chats on the website. Read-only. | 3 weeks |
 | 2 | Web push from Pitwall for "needs you" and "finished". Send a message. Remote activity list. | 1.5 weeks |
-| 3 | Answer permissions and questions, with Face ID. Codex chats. | 1.5 weeks |
+| 3 | Codex chats. Answer permissions and questions (mostly Codex's), with Face ID. | 1.5 weeks |
 | 4 | Start sessions. | later |
 
 Trusted devices move into step 1, because reading needs them. Step 1 is still safe by construction: nothing in it
@@ -257,5 +264,5 @@ can change anything on a computer.
 None for now. Settled on 28 December: bypass sessions work normally from the website; one line per tool use; 500
 messages of history per session; auto-off of 8 hours, 24 hours or until switched off; a placeholder domain.
 
-Still to verify while building (see above): how permissions are answered (keys in the terminal, or a hook that
-returns the decision), and whether iOS clears a website's stored keys after a period without use.
+Decided on 28 December, later: permissions are answered by keys in the terminal, for every agent; the iPhone stays
+trusted until removed.
