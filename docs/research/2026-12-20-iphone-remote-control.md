@@ -267,6 +267,73 @@ Pitwall's author runs for everyone, and App Store review.
 - **OpenClaw's iOS app** pairs with a gateway on the user's computer by QR or setup code, the owner approves the
   pairing, and the suggested remote path is Tailscale Serve. Same shape as proposed here.
 
+## A website with a server in the middle
+
+Asked on 28 December: instead of an app, could Pitwall send each message to a server, and a website show it after a
+login, with sending from the website added later?
+
+Yes. Nothing stops it. It is the relay design above with two differences: the server keeps the messages instead of
+only passing them on, and the phone side is a normal website with a login instead of a paired app.
+
+### How it would work
+
+- Pitwall opens one outbound connection to the server and stays connected. The laptop opens no port and needs no
+  Tailscale.
+- **Up:** the snapshot (sessions, status, PR) on every change, and each session's messages as they happen.
+- **Website:** log in, see each computer running Pitwall, its sessions, each session's chat. Live updates over the
+  same kind of connection.
+- **Down, later:** the website stores a command ("send this text to session X"); the server passes it to Pitwall,
+  which runs it through the existing `sendText` and reports back.
+- **Push:** the server sends web push, so it needs no extra piece.
+
+### What Pitwall has to gain first
+
+Pitwall doesn't hold a session's chat today. It has the status, the first 300 characters of each reply and the
+whole last reply. The full chat is in Claude's transcript files, which Pitwall already reads for search
+(`src/main/history.ts`), so the reading exists but a "follow this transcript and emit each message" piece is new.
+Codex keeps its transcripts in a different format and needs its own reader.
+
+### What it costs compared with the paired app
+
+- **Your chats are on a server.** Prompts, replies and whatever code they quote. The paired designs keep them on the
+  laptop. Encrypting them with a key only your devices hold is possible on a website, and protects against a leaked
+  database, but the server also serves the website's code, so it is weaker than in an app.
+- **The login becomes the key to the laptop once sending works.** Anyone who gets into the account, or into the
+  server, can type into your sessions, and a bypass session then runs what they type. Read-only has no such risk:
+  the worst case is that someone reads the chats.
+- **A server to run and pay for.** Small for one user (a hosted database with login and live updates, such as
+  Supabase, or a Cloudflare Worker, is enough). Real work if other Pitwall users sign up: accounts, storage limits,
+  deletion, abuse.
+
+### What it gains
+
+- Works on any phone or computer with a browser, nothing to install, no VPN.
+- The chat is readable while the laptop sleeps or is off, up to the last message it sent.
+- Read-only first is a natural, safe first version, which the paired designs don't offer as cleanly.
+
+### Making two-way safe enough
+
+- Off by default, turned on in Pitwall on the laptop, per computer.
+- The phone's browser is paired once with the laptop by QR code and signs each command with a key the server never
+  has. Pitwall checks the signature. Then a broken server or stolen password alone can't type into a session.
+- Passkey login on the website, not a password alone.
+- Keep `sendText`'s rule (only to an idle session), never allow turning on bypass or starting sessions in new
+  folders from the website, and log every remote command in the desktop app.
+
+### Effort
+
+- Read-only (transcript follower for Claude, uploader, server, website with login and live chat): about 2 weeks.
+- Web push: a few days.
+- Two-way with signed commands: about a week.
+- Codex chat: a few days once Codex sessions exist in Pitwall.
+
+### Where this leaves the recommendation
+
+If "log in on a website from anywhere" matters more than keeping chats off a server, this is a good route and the
+read-only version is the right first step. If keeping code and chats on the laptop matters more, the paired app
+over Tailscale stays the better one. The transcript follower and the remote command path in Pitwall are needed by
+both, so starting either doesn't close off the other.
+
 ## Security
 
 Whoever reaches the control surface can make an agent run any command as the user, with the user's SSH keys and
