@@ -11,6 +11,7 @@ import { platform } from '../../platform'
 export default function SettingsDialog(): React.JSX.Element | null {
   const snap = useSnapshot()
   const closeDialog = useUi((s) => s.closeDialog)
+  const openDialog = useUi((s) => s.openDialog)
   const toast = useToast((s) => s.show)
   const info = useAppInfo()
   const [font, setFont] = useState(snap?.settings.monoFont ?? '')
@@ -81,6 +82,12 @@ export default function SettingsDialog(): React.JSX.Element | null {
             <p className="settings-note">Agents are told they can run <code>pitwall new</code> to hand work to a parallel session, which appears in the sidebar. Applies the next time a session's Claude starts.</p>
           </div>
         )}
+        <div className="settings-updates">
+          <div className="check-now-row" style={{ marginLeft: 0 }}>
+            <button type="button" className="btn small" data-testid="open-remote" onClick={() => openDialog({ type: 'remote' })}>Remote…</button>
+            <span className="check-now-result">See your sessions from your phone, on devices you approve.</span>
+          </div>
+        </div>
         {info && (
           <p className="muted-text help" data-testid="settings-version" style={{ marginTop: 12 }}>
             Pitwall {info.version}{info.dev ? ' (dev build)' : ''}

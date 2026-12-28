@@ -2,6 +2,7 @@ import type {
   AccountView, AppSettings, AppSnapshot, ArchiveCheck, ArchiveResult, ChangedFile, AccountUsage, SystemStats, ConversationList, ConversationMatch, EnvVar, FileContent, FileEntry, GhAccount, GitIdentity, HistoryHit, NewSessionDefaults, NewSessionInput, Project, RepoIdentity,
   StartProgress, StartResult, StrayWorktree, SubProject, TermKind, UpdateState
 } from './types'
+import type { AutoOff, RemoteView } from './remote/view'
 
 export interface ProjectInput { name: string; identity: GitIdentity; extraEnv: EnvVar[] }
 
@@ -142,6 +143,20 @@ export interface PitwallApi {
   checkForUpdates(): Promise<UpdateState>
   onUpdateState(cb: (s: UpdateState) => void): () => void
   onMenuCommand(cb: (c: MenuCommand) => void): () => void
+  /** Pitwall Remote on this computer: the server it is linked to, the switch, and the devices it trusts. */
+  getRemote(): Promise<RemoteView>
+  onRemote(cb: (v: RemoteView) => void): () => void
+  /** Starts linking to the Remote server at `serverUrl`; the code to confirm on the website arrives in the view. */
+  remoteLink(serverUrl: string, name: string): Promise<void>
+  remoteCancelLink(): Promise<void>
+  /** Deletes this computer from the server, and its keys and trusted devices here. */
+  remoteUnlink(): Promise<void>
+  /** Turns Remote on (for `autoOff`, else as long as last time) or off. */
+  remoteSetOn(on: boolean, autoOff?: AutoOff): Promise<void>
+  remoteSetDeleteOnOff(v: boolean): Promise<void>
+  /** The answer to "Trust this device?", for the request with that id. */
+  remoteAnswerTrust(requestId: string, approve: boolean): Promise<void>
+  remoteRemoveDevice(id: string): Promise<void>
   /** Absolute path of a dropped file ('' if it has none). Synchronous, preload-only. */
   pathForFile(file: File): string
   /** The OS (process.platform): shortcut labels, paths and the title bar differ on Windows. */
@@ -216,6 +231,14 @@ export const IPC = {
   appInfo: 'pitwall:appInfo',
   getUpdateState: 'pitwall:getUpdateState',
   checkForUpdates: 'pitwall:checkForUpdates',
+  getRemote: 'pitwall:getRemote',
+  remoteLink: 'pitwall:remoteLink',
+  remoteCancelLink: 'pitwall:remoteCancelLink',
+  remoteUnlink: 'pitwall:remoteUnlink',
+  remoteSetOn: 'pitwall:remoteSetOn',
+  remoteSetDeleteOnOff: 'pitwall:remoteSetDeleteOnOff',
+  remoteAnswerTrust: 'pitwall:remoteAnswerTrust',
+  remoteRemoveDevice: 'pitwall:remoteRemoveDevice',
   // main -> renderer
   snapshot: 'pitwall:snapshot',
   startProgress: 'pitwall:startProgress',
@@ -227,5 +250,6 @@ export const IPC = {
   accounts: 'pitwall:accounts',
   termRestart: 'pitwall:termRestart',
   systemStats: 'pitwall:systemStats',
-  updateState: 'pitwall:updateState'
+  updateState: 'pitwall:updateState',
+  remote: 'pitwall:remote'
 } as const

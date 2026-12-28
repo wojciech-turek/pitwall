@@ -18,6 +18,7 @@ import RightPanel from './components/RightPanel'
 import SubProjectSettingsDialog from './components/dialogs/SubProjectSettingsDialog'
 import SettingsDialog from './components/dialogs/SettingsDialog'
 import UpdateDialog from './components/dialogs/UpdateDialog'
+import RemoteDialog, { TrustDeviceDialog } from './components/dialogs/RemoteDialog'
 import AddAccountDialog from './components/dialogs/AddAccountDialog'
 import SwitchAccountDialog from './components/dialogs/SwitchAccountDialog'
 import { useMenuCommands } from './state/menuCommands'
@@ -42,6 +43,7 @@ function DialogHost(): React.JSX.Element | null {
     case 'stray-worktrees': return <StrayWorktreesDialog key={dialog.subProjectId} subProjectId={dialog.subProjectId} />
     case 'settings': return <SettingsDialog />
     case 'update': return <UpdateDialog />
+    case 'remote': return <RemoteDialog />
     case 'account-login': return <AddAccountDialog key={dialog.termId} termId={dialog.termId} addId={dialog.addId} accountId={dialog.accountId} label={dialog.label} />
     case 'switch-account': return <SwitchAccountDialog key={dialog.accountId} accountId={dialog.accountId} label={dialog.label} now={dialog.now} later={dialog.later} />
   }
@@ -88,6 +90,7 @@ export default function App(): React.JSX.Element {
         {snap && <RightPanel snap={snap} sessionId={selected} />}
       </div>
       <DialogHost />
+      <TrustDeviceDialog />
       {snap && palette && <CommandPalette snap={snap} mode={palette} />}
       {toast.message && <div className="toast" role="status" onClick={toast.clear}>{toast.message}</div>}
     </div>

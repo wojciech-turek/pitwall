@@ -29,6 +29,7 @@ import type { PrPoller } from './pr'
 import type { ContinueScheduler } from './sessions/continue-at'
 import type { AccountMover } from './sessions/mover'
 import { checksMessage, fetchReviewThreads, reviewsMessage } from './pr-feedback'
+import type { RemoteService } from './remote/service'
 
 export interface IpcDeps {
   manager: SessionManager
@@ -50,6 +51,7 @@ export interface IpcDeps {
   systemStats: Pick<SystemMonitor, 'current' | 'onChange'>
   updates: Pick<UpdateChecker, 'state' | 'checkNow' | 'onChange' | 'hasFeed'>
   pr: Pick<PrPoller, 'feedbackContext'>
+  remote: Pick<RemoteService, 'view' | 'onChange' | 'link' | 'cancelLink' | 'unlink' | 'setOn' | 'setDeleteOnOff' | 'answerTrust' | 'removeDevice'>
   continueAt: Pick<ContinueScheduler, 'schedule' | 'cancel'>
   /** True for an unpackaged (dev) run. */
   dev: boolean
@@ -109,6 +111,19 @@ export function registerIpc(d: IpcDeps): () => void {
   handle(IPC.appInfo, () => ({ version: APP_VERSION, dev: d.dev, updateFeed: d.updates.hasFeed(), parkAfterMs: parkAfterMs() }))
   handle(IPC.getUpdateState, () => d.updates.state())
   handle(IPC.checkForUpdates, () => d.updates.checkNow())
+  // Pitwall Remote. Everything here is done by the person at this computer; nothing in it can be asked for from the website.
+  handle(IPC.getRemote, () => d.remote.view())
+  handle(IPC.remoteLink, (serverUrl: unknown, name: unknown) => {
+    if (typeof serverUrl !== 'string' || typeof name !== 'string') throw new Error('Invalid request.')
+    return d.remote.link(serverUrl.slice(0, 300), name)
+  })
+  handle(IPC.remoteCancelLink, () => d.remote.cancelLink())
+  handle(IPC.remoteUnlink, () => d.remote.unlink())
+  handle(IPC.remoteSetOn, (on: unknown, autoOff: unknown) =>
+    d.remote.setOn(on === true, autoOff === '8h' || autoOff === '24h' || autoOff === 'never' ? autoOff : undefined))
+  handle(IPC.remoteSetDeleteOnOff, (v: unknown) => d.remote.setDeleteOnOff(v === true))
+  handle(IPC.remoteAnswerTrust, (id: unknown, approve: unknown) => (typeof id === 'string' ? d.remote.answerTrust(id, approve === true) : undefined))
+  handle(IPC.remoteRemoveDevice, (id: unknown) => (typeof id === 'string' ? d.remote.removeDevice(id) : undefined))
   handle(IPC.listSshKeys, () => listSshKeys(paths.sshDir))
   handle(IPC.listGhAccounts, () => listGhAccounts(paths.ghBin, exec, env))
   handle(IPC.createProject, (i: Parameters<ProjectService['createProject']>[0]) => projects.createProject(i))
@@ -272,12 +287,14 @@ export function registerIpc(d: IpcDeps): () => void {
   const unsubAccounts = d.accounts.onChange((a) => send(IPC.accounts, a))
   const unsubStats = d.systemStats.onChange((s) => send(IPC.systemStats, s))
   const unsubUpdates = d.updates.onChange((u) => send(IPC.updateState, u))
+  const unsubRemote = d.remote.onChange((v) => send(IPC.remote, v))
   return () => {
     unsub()
     unsubUsage()
     unsubAccounts()
     unsubStats()
     unsubUpdates()
+    unsubRemote()
     for (const ch of Object.values(IPC)) {
       ipcMain.removeHandler(ch)
       ipcMain.removeAllListeners(ch)

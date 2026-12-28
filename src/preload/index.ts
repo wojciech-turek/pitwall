@@ -100,6 +100,15 @@ const api: PitwallApi = {
   checkForUpdates: () => ipcRenderer.invoke(IPC.checkForUpdates),
   onUpdateState: (cb) => subscribe(IPC.updateState, cb),
   onMenuCommand: (cb) => subscribe(IPC.menuCommand, cb),
+  getRemote: () => ipcRenderer.invoke(IPC.getRemote),
+  onRemote: (cb) => subscribe(IPC.remote, cb),
+  remoteLink: (serverUrl, name) => ipcRenderer.invoke(IPC.remoteLink, serverUrl, name),
+  remoteCancelLink: () => ipcRenderer.invoke(IPC.remoteCancelLink),
+  remoteUnlink: () => ipcRenderer.invoke(IPC.remoteUnlink),
+  remoteSetOn: (on, autoOff) => ipcRenderer.invoke(IPC.remoteSetOn, on, autoOff),
+  remoteSetDeleteOnOff: (v) => ipcRenderer.invoke(IPC.remoteSetDeleteOnOff, v),
+  remoteAnswerTrust: (requestId, approve) => ipcRenderer.invoke(IPC.remoteAnswerTrust, requestId, approve),
+  remoteRemoveDevice: (id) => ipcRenderer.invoke(IPC.remoteRemoveDevice, id),
   pathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file)

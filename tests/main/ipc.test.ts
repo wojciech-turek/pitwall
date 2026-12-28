@@ -53,6 +53,7 @@ beforeEach(() => {
     usage: { current: () => [], onChange: () => () => {} },
     systemStats: { current: () => null, onChange: () => () => {} },
     updates: { state: () => null, checkNow: async () => {}, onChange: () => () => {}, hasFeed: () => false },
+    remote: { onChange: () => () => {} },
     send: () => {}, onViewing: () => {}, env: {}, home: '/home/me', dev: false
   } as unknown as IpcDeps)
 })
@@ -140,6 +141,7 @@ describe('IPC: stray worktrees', () => {
       usage: { current: () => [], onChange: () => () => {} },
       systemStats: { current: () => null, onChange: () => () => {} },
       updates: { state: () => null, checkNow: async () => {}, onChange: () => () => {}, hasFeed: () => false },
+      remote: { onChange: () => () => {} },
       send: () => {}, onViewing: () => {}, env: {}, home: '/home/me', dev: false
     } as unknown as IpcDeps)
   })
@@ -191,6 +193,7 @@ describe('IPC: pasting into a session that needs you', () => {
       usage: { current: () => [], onChange: () => () => {} },
       systemStats: { current: () => null, onChange: () => () => {} },
       updates: { state: () => null, checkNow: async () => {}, onChange: () => () => {}, hasFeed: () => false },
+      remote: { onChange: () => () => {} },
       send: () => {}, onViewing: () => {}, env: {}, home: '/home/me', dev: false
     } as unknown as IpcDeps)
   })
@@ -230,6 +233,7 @@ describe('Claude accounts over IPC', () => {
       usage: { current: () => [], onChange: () => () => {} },
       systemStats: { current: () => null, onChange: () => () => {} },
       updates: { state: () => null, checkNow: async () => {}, onChange: () => () => {}, hasFeed: () => false },
+      remote: { onChange: () => () => {} },
       send: () => {}, onViewing: () => {}, env: {}, home: '/home/me', dev: false
     } as unknown as IpcDeps)
   })
@@ -276,6 +280,7 @@ describe('switching and moving over IPC', () => {
       usage: { current: () => [], onChange: () => () => {} },
       systemStats: { current: () => null, onChange: () => () => {} },
       updates: { state: () => null, checkNow: async () => {}, onChange: () => () => {}, hasFeed: () => false },
+      remote: { onChange: () => () => {} },
       send: () => {}, onViewing: () => {}, env: {}, home: '/home/me', dev: false
     } as unknown as IpcDeps)
   })

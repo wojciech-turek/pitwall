@@ -3,6 +3,7 @@ import { countStatuses } from '@shared/runtime'
 import { useAppInfo } from '../state/appInfo'
 import { useUi } from '../state/ui'
 import { useUpdates } from '../state/updates'
+import { useRemoteView } from '../state/remote'
 import SystemPill from './SystemPill'
 import { CheckCircleIcon, HandIcon, SpinnerIcon } from './Icons'
 
@@ -11,6 +12,7 @@ export default function TitleBar({ sessions }: { sessions: SessionView[] }): Rea
   const info = useAppInfo()
   const latest = useUpdates()?.newer[0]
   const openDialog = useUi((s) => s.openDialog)
+  const remote = useRemoteView()
   const items: { key: string; n: number; label: string; tone: string; Icon: () => React.JSX.Element }[] = [
     { key: 'needs', n: c.needsYou, label: 'needs you', tone: 'needs', Icon: HandIcon },
     { key: 'unread', n: c.unread, label: 'unread', tone: 'unread', Icon: CheckCircleIcon },
@@ -31,6 +33,13 @@ export default function TitleBar({ sessions }: { sessions: SessionView[] }): Rea
           ))}
         </div>
         <SystemPill sessions={sessions} />
+        {remote?.on && (
+          <button type="button" className={`remote-pill${remote.connection === 'online' ? '' : ' waiting'}`} data-testid="remote-pill"
+            title={remote.connection === 'online' ? 'Remote is on: trusted devices can read this computer\'s sessions' : 'Remote is on, but the server can\'t be reached'}
+            onClick={() => openDialog({ type: 'remote' })}>
+            Remote on
+          </button>
+        )}
         {latest && (
           <button type="button" className="update-pill" data-testid="update-pill" title="See what's new"
             onClick={() => openDialog({ type: 'update' })}>

@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { parseEventLine } from './hooks/events'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, Menu, nativeImage, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, nativeImage, powerMonitor, safeStorage, shell } from 'electron'
 import { IPC } from '@shared/api'
 import { chooseBackend, launcherChoice, readRecordedBackend, recordBackend, type SessionBackend } from './backend'
 import { exec, findExecutable } from './exec'
@@ -31,7 +31,9 @@ import { Store } from './store'
 import { Tmux } from './tmux'
 import { TmuxBackend } from './tmux-backend'
 import { releasesUrl, UpdateChecker } from './updates'
-import { accountKey, accountLabel, defaultAccountDir } from './accounts'
+import { accountKey, accountLabel, defaultAccountDir, sessionConfigDir } from './accounts'
+import { RemoteService, type Secrets } from './remote/service'
+import { findTranscript } from './remote/transcript'
 import { AccountsService, isLoginTerm } from './accounts-service'
 import { AccountMover } from './sessions/mover'
 import { UsageTracker } from './usage'
@@ -78,6 +80,7 @@ let disposeMover: (() => void) | null = null
 let disposeSystemStats: (() => void) | null = null
 let disposeUpdates: (() => void) | null = null
 let disposeCli: (() => void) | null = null
+let disposeRemote: (() => void) | null = null
 let refreshBadge: (() => void) | null = null
 
 const send = (channel: string, ...args: unknown[]): void => {
@@ -347,8 +350,40 @@ async function bootstrap(): Promise<void> {
   })
   mover.start()
   disposeMover = () => mover.stop()
+  // Pitwall Remote: off until linked and switched on in Settings. Its keys are kept with the system's own protection
+  // (Keychain on macOS, DPAPI on Windows); tests keep them plain so they never touch the keychain.
+  const plainKeys = process.env.PITWALL_REMOTE_PLAIN_KEYS === '1' || !safeStorage.isEncryptionAvailable()
+  const secrets: Secrets = {
+    protect: (text) => (plainKeys ? `plain:${text}` : `safe:${safeStorage.encryptString(text).toString('base64')}`),
+    reveal: (text) => (text.startsWith('safe:') ? safeStorage.decryptString(Buffer.from(text.slice(5), 'base64')) : text.replace(/^plain:/, ''))
+  }
+  const remote = new RemoteService({
+    file: join(paths.dataDir, 'remote.json'),
+    secrets,
+    snapshot: () => mgr.snapshot(),
+    onSnapshot: (cb) => mgr.onSnapshot(() => cb()),
+    onSessionActivity: (cb) => mgr.onSessionEvent((id) => cb(id)),
+    transcriptOf: async (s) => {
+      const sp = store.state.subProjects.find((x) => x.id === s.subProjectId)
+      const project = store.state.projects.find((p) => p.id === sp?.projectId)
+      const ctx = { settings: store.state.settings, home, env }
+      return findTranscript(project ? sessionConfigDir(project, s, ctx) : defaultAccountDir(ctx), s.cwd, s.claudeSessionId)
+    },
+    openExternal: (url) => { if (!QUIET) void shell.openExternal(url) },
+    hostName: hostname().replace(/\.(local|lan|home)$/i, '') || 'This computer',
+    log: (line) => console.log(line)
+  })
+  await remote.start()
+  // A device asking to be trusted needs the person at this computer: bring the window forward once per request.
+  let shownTrust: string | null = null
+  const unsubTrust = remote.onChange((v) => {
+    const id = v.trustRequest?.id ?? null
+    if (id && id !== shownTrust) showAndFocus()
+    shownTrust = id
+  })
+  disposeRemote = () => { unsubTrust(); remote.dispose() }
   disposeIpc = registerIpc({
-    manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts, mover, systemStats, updates, pr, continueAt, send, dev: DEV,
+    manager: mgr, changes, store, git, backend, projects, bridge, paths, exec, env, home, mutex, history, usage, accounts, mover, systemStats, updates, pr, continueAt, send, dev: DEV, remote,
     launcher,
     onViewing: (ids) => {
       visibleIds = ids
@@ -410,6 +445,8 @@ if (!isPrimaryInstance) {
     disposeUpdates = null
     disposeCli?.()
     disposeCli = null
+    disposeRemote?.()
+    disposeRemote = null
     manager?.dispose()
   })
 

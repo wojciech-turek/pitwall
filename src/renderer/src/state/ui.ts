@@ -19,6 +19,7 @@ export type DialogState =
   | { type: 'stray-worktrees'; subProjectId: string }
   | { type: 'settings' }
   | { type: 'update' }
+  | { type: 'remote' }
   /** Signing in to a Claude account: a new one (addId) or one added already (accountId). */
   | { type: 'account-login'; termId: string; addId?: string; accountId?: string; label?: string }
   /** "Move N running sessions to <label> too?", after Switch. */
