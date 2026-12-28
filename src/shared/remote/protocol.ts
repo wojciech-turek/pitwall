@@ -10,8 +10,10 @@ import type { DeviceCard, WrappedKey } from './crypto'
 
 /** Messages kept per session on the server. */
 export const HISTORY_LIMIT = 500
-/** Messages uploaded for a session when Remote is turned on. */
-export const FIRST_UPLOAD = 200
+/** Messages uploaded for a session when Remote is turned on: the end of the chat. Older ones are fetched when asked for. */
+export const FIRST_UPLOAD = 10
+/** Older messages a computer uploads each time a device scrolls past what the server holds. */
+export const OLDER_BATCH = 40
 /** One message's text is cut here (bytes). */
 export const MESSAGE_CAP = 64 * 1024
 /** Messages the website asks for at a time. */
@@ -72,6 +74,8 @@ export type RemoteCommand =
   | { kind: 'keys'; session: string; keys: RemoteKey[]; seen: string }
   /** Type a line and press Enter in a session that is waiting for the person (a reply a prompt asks for). */
   | { kind: 'type'; session: string; text: string; seen: string }
+  /** Upload the messages before the oldest the server holds (the device scrolled up to it). */
+  | { kind: 'older'; session: string }
   /** Interrupt a session's agent while it works (Escape). */
   | { kind: 'stop'; session: string }
   /** The folders a session can be started in on this computer. */
@@ -85,6 +89,8 @@ export interface RemoteResult {
   seen?: string
   /** Answers `folders`. `codex`: sessions can run Codex there too. */
   folders?: RemoteFolder[]; codex?: boolean
+  /** Answers `older`: how many messages were uploaded (0: the chat starts there). */
+  added?: number
   /** Answers `start`: the new session's id. */
   session?: string
 }

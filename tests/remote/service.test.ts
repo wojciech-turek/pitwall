@@ -588,4 +588,31 @@ describe('remote service', () => {
     await until('its chats gone', () => Object.keys(remote.db.stored(computer)).length === 0)
     await until('off again', () => s.view().connection === 'off')
   })
+
+  it('uploads only the end of a long chat, and what comes before when a device scrolls up to it', async () => {
+    let text = ''
+    for (let i = 1; i <= 30; i++) text += line('user', `question ${i}`) + line('assistant', `answer ${i}`)
+    await writeFile(transcript, text)
+    const s = makeService({ actions: { send: async () => {}, press: async () => {}, screen: async () => '' } })
+    await s.start()
+    const computer = await linkAndTurnOn(s)
+    const device = await TestDevice.create(base)
+    await trust(s, device, computer)
+    await until('the end of the chat', () => remote.db.stored(computer).s_1 === 59)
+    // Ten messages, numbered as their place in the whole chat, so the ones before fit under them.
+    const end = await device.history(computer, 's_1')
+    expect(end.map((m) => m.seq)).toEqual([50, 51, 52, 53, 54, 55, 56, 57, 58, 59])
+    expect([end[0].text, end[9].text]).toEqual(['question 26', 'answer 30'])
+    expect(await device.command(computer, { kind: 'older', session: 's_1' })).toEqual({ ok: true, added: 40 })
+    expect(await device.command(computer, { kind: 'older', session: 's_1' })).toEqual({ ok: true, added: 10 })
+    expect(await device.command(computer, { kind: 'older', session: 's_1' })).toEqual({ ok: true, added: 0 })
+    const all = await device.history(computer, 's_1', 100)
+    expect(all.map((m) => m.seq)).toEqual(Array.from({ length: 60 }, (_, i) => i))
+    expect(all[0].text).toBe('question 1')
+    expect(all[59].text).toBe('answer 30')
+    // New messages carry on after the end.
+    await appendFile(transcript, line('user', 'one more'))
+    setSnapshot([session('s_1', 'Fix login', { status: 'working' }), session('s_2', 'Second')])
+    await until('the new message', () => remote.db.stored(computer).s_1 === 60)
+  })
 })

@@ -7,7 +7,7 @@ import {
 } from '@shared/remote/crypto'
 import { questionKeys, type KeyStep } from '@shared/remote/answers'
 import {
-  commandContext, commandFields, COMMAND_TTL_MS, computerAuthFields, FIRST_UPLOAD, keyContext, keyGrantFields, messageContext, notifyContext, REMOTE_KEYS,
+  commandContext, commandFields, COMMAND_TTL_MS, computerAuthFields, FIRST_UPLOAD, keyContext, OLDER_BATCH, keyGrantFields, messageContext, notifyContext, REMOTE_KEYS,
   resultContext, SEND_MAX, sessionContext, stripControl, TYPE_MAX,
   type ComputerToDevice, type ComputerToServer, type DeviceToComputer, type KeyGrant, type LinkPoll, type LinkStarted,
   type RemoteCommand, type RemoteMessage, type RemoteNotice, type RemoteResult, type RemoteSession, type SealedMessage, type ServerToComputer
@@ -63,7 +63,8 @@ export interface RemoteDeps {
 }
 
 interface TrustedDevice { id: string; signPublic: string; agreementPublic: string; label: string; addedAt: number; expiresAt?: number }
-interface Upload extends ReadMark { seq: number }
+/** `first`: the order number of the oldest message uploaded; `before`: how many messages the transcript has before it. */
+interface Upload extends ReadMark { seq: number; first?: number; before?: number }
 interface Computer { id: string; name: string; publicKey: string; privateKey: string; contentKey: string }
 interface RemoteFile {
   version: 1
@@ -206,7 +207,7 @@ export class RemoteService {
     this.expiryTimer = setInterval(() => { void this.dropExpired() }, 5 * 60_000)
     this.pollTimer = setInterval(() => {
       // A timer doesn't count the time a computer sleeps: the clock is looked at as well.
-      if (this.state.on && this.state.onUntil !== null && this.state.onUntil <= this.now()) { void this.turnOff(); return }
+      if (this.state.on && this.state.onUntil !== null && this.state.onUntil <= this.now()) { void this.turnOff().catch((e: unknown) => this.log(`error: ${String(e)}`)); return }
       if (!this.ready) return
       for (const s of this.d.snapshot().sessions) if (s.status === 'working') this.poke(s.id)
     }, this.d.pollMs ?? 3000)
@@ -375,7 +376,7 @@ export class RemoteService {
     this.offTimer = null
     if (!this.state.on || this.state.onUntil === null) return
     // setTimeout can't wait longer than 24.8 days; this is at most a day.
-    this.offTimer = setTimeout(() => { void this.turnOff() }, Math.max(0, this.state.onUntil - this.now()))
+    this.offTimer = setTimeout(() => { void this.turnOff().catch((e: unknown) => this.log(`error: ${String(e)}`)) }, Math.max(0, this.state.onUntil - this.now()))
   }
 
   private async turnOff(): Promise<void> {
@@ -661,7 +662,12 @@ export class RemoteService {
     // (A session whose transcript moved, to another account's folder say, is the same chat under a new path.)
     const reset = !sameFile || read.restarted
     let seq = Math.max(had?.seq ?? 0, stored === 'live' ? 0 : stored + 1, this.state.seqFloor ?? 0)
-    if (!messages.length && !reset) { this.state.uploads[sessionId] = { ...read.mark, seq }; return }
+    // Only the end of the chat goes up at first. Order numbers are left free below it for the messages before,
+    // which are uploaded when a device scrolls up to them (older()).
+    const before = fresh ? read.messages.length - messages.length : had?.before ?? 0
+    if (fresh) seq += before
+    const firstSeq = fresh ? seq : had?.first ?? seq
+    if (!messages.length && !reset) { this.state.uploads[sessionId] = { ...read.mark, seq, first: firstSeq, before }; return }
     let batch: SealedMessage[] = []
     let bytes = 0
     let first = true
@@ -684,8 +690,36 @@ export class RemoteService {
     }
     this.state.seqFloor = Math.max(this.state.seqFloor ?? 0, seq)
     if (this.contentKey !== key || !flush()) return // the key or the connection went: this session is started again
-    this.state.uploads[sessionId] = { ...read.mark, seq }
+    this.state.uploads[sessionId] = { ...read.mark, seq, first: firstSeq, before }
     void this.save()
+  }
+
+  /** Uploads the messages before the oldest one the server holds, a batch at a time. Resolves to how many. */
+  private older(sessionId: string): Promise<number> {
+    const run = this.work.then(async (): Promise<number> => {
+      const c = this.state.computer
+      const key = this.contentKey
+      const s = this.shared().find((x) => x.id === sessionId)
+      const u = this.state.uploads[sessionId]
+      if (!this.ready || !c || !key || !s || !u?.before || u.first === undefined) return 0
+      const file = await this.d.transcriptOf(s)
+      if (file !== u.file) return 0 // a new conversation: its upload starts afresh
+      const all = (await readNew(file, undefined, agentOf(s))).messages
+      const from = Math.max(0, u.before - OLDER_BATCH)
+      const messages = all.slice(from, u.before)
+      const items: SealedMessage[] = []
+      let seq = u.first - messages.length
+      for (const m of messages) {
+        items.push({ seq, at: m.at || this.now(), sealed: await seal(key, messageContext(c.id, sessionId, seq), JSON.stringify(m)) })
+        seq++
+      }
+      if (this.contentKey !== key || this.state.uploads[sessionId] !== u || !items.length || !this.send({ t: 'messages', session: sessionId, items })) return 0
+      this.state.uploads[sessionId] = { ...u, first: u.first - items.length, before: from }
+      void this.save()
+      return items.length
+    })
+    this.work = run.catch((e: unknown) => this.log(`upload failed: ${String(e)}`))
+    return run
   }
 
   // ---- Trusted devices ----
@@ -835,6 +869,7 @@ export class RemoteService {
       const now = await screen()
       return now.seen === seen ? null : { ok: false, error: 'The terminal shows something else now. Read it, then answer.', ...now }
     }
+    if (cmd.kind === 'older') return { ok: true, added: await this.older(s.id) }
     if (cmd.kind === 'screen') {
       // Only a prompt is shown: at other times the terminal holds tool output the chat leaves out on purpose.
       waiting()

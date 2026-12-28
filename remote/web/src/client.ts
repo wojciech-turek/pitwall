@@ -291,7 +291,8 @@ async function refresh(computer: string, session: string): Promise<void> {
     await dropCache(computer, session)
     before = { ...before, items: [], more: true }
   }
-  const after = merge(before, items, got.more)
+  // The server holds only the end of a chat; whether the computer has more is found out on scrolling up.
+  const after = merge(before, items, got.more || items.length > 0)
   void cacheMessages(computer, session, got.items)
   set((s) => ({ chats: { ...s.chats, [k]: { ...after, fresh: true } } }))
 }
@@ -314,8 +315,20 @@ export async function loadOlder(computer: string, session: string): Promise<void
   const chat = get().chats[k]
   if (!chat || chat.loadingOlder || !chat.more || !chat.items.length) return
   set((s) => ({ chats: { ...s.chats, [k]: { ...s.chats[k], loadingOlder: true } } }))
-  const got = await history(computer, session, chat.items[0].seq)
-  const items = got ? await openMessages(computer, session, got.items) : []
+  let got = await history(computer, session, chat.items[0].seq)
+  let items = got ? await openMessages(computer, session, got.items) : []
+  // The server holds only the end of a chat. What comes before is on the computer: ask it to upload more.
+  if (got && !items.length) {
+    const r = await command(computer, { kind: 'older', session })
+    if (r.ok && r.added) {
+      // They arrive as they are uploaded too; asking again from the same place covers a page of them either way.
+      got = await history(computer, session, chat.items[0].seq)
+      items = got ? await openMessages(computer, session, got.items) : []
+      if (got && items.length) got = { ...got, more: true }
+    }
+  } else if (got && !got.more) {
+    got = { ...got, more: true } // the computer may have more: the next scroll asks it
+  }
   if (got) void cacheMessages(computer, session, got.items)
   set((s) => {
     const now = s.chats[k]
@@ -359,7 +372,7 @@ async function onCommandDone(computer: string, msg: Extract<ComputerToDevice, { 
   try {
     const r = JSON.parse(await unseal(key!, resultContext(computer, device!.id, msg.id), msg.sealed)) as RemoteResult
     waiting.done({
-      ok: r.ok === true, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined, seen: typeof r.seen === 'string' ? r.seen : undefined,
+      ok: r.ok === true, added: typeof r.added === 'number' ? r.added : undefined, error: typeof r.error === 'string' ? r.error : undefined, screen: typeof r.screen === 'string' ? r.screen : undefined, seen: typeof r.seen === 'string' ? r.seen : undefined,
       session: typeof r.session === 'string' ? r.session : undefined, codex: r.codex === true,
       folders: Array.isArray(r.folders) ? r.folders.filter((f) => f && typeof f.id === 'string').map((f) => ({ id: f.id, project: String(f.project ?? ''), name: String(f.name ?? '') })) : undefined
     })
