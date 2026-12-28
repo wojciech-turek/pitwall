@@ -1,0 +1,131 @@
+import type { ChecksState, DisplayStatus, NeedsInputReason, PrState } from '../types'
+import type { DeviceCard, WrappedKey } from './crypto'
+
+/**
+ * What Pitwall, the Remote server and the website say to each other.
+ *
+ * The server stores and passes on sealed text it can't read. Each computer seals with its own content key; only
+ * devices that computer trusts hold a copy of it (see crypto.ts).
+ */
+
+/** Messages kept per session on the server. */
+export const HISTORY_LIMIT = 500
+/** Messages uploaded for a session when Remote is turned on. */
+export const FIRST_UPLOAD = 200
+/** One message's text is cut here (bytes). */
+export const MESSAGE_CAP = 64 * 1024
+/** Messages the website asks for at a time. */
+export const PAGE = 30
+/** A signed command is refused once it is this old (ms). */
+export const COMMAND_TTL_MS = 60_000
+
+// ---- What a computer seals -------------------------------------------------------------------------------------
+
+export type RemoteAgent = 'claude' | 'codex'
+
+/** One session as the website lists it. */
+export interface RemoteSession {
+  id: string; title: string; project: string; folder: string; branch?: string
+  status: DisplayStatus; needsInput?: NeedsInputReason; agent: RemoteAgent
+  pr?: { number: number; state: PrState; checks: ChecksState; url: string }
+  diff?: { additions: number; deletions: number }
+  createdAt: number; lastActivityAt?: number
+  /** The end of the agent's last reply, one line. */
+  lastMessage?: string
+  bypass?: boolean; limitHit?: boolean; pinned?: boolean
+}
+
+/** One line of a chat. `tool` is one line per tool use ("Ran pnpm test"), never its output. */
+export interface RemoteMessage { role: 'user' | 'assistant' | 'tool'; text: string; at: number; cut?: boolean }
+
+export const sessionContext = (computer: string, session: string): string[] => ['session', computer, session]
+export const messageContext = (computer: string, session: string, seq: number): string[] => ['message', computer, session, String(seq)]
+export const keyContext = (computer: string, device: string): string[] => ['key', computer, device]
+/** What a computer signs when it hands a device its content key. */
+export const keyGrantFields = (computer: string, device: string, w: WrappedKey): string[] =>
+  ['pitwall-remote key', computer, device, w.epk, w.iv, w.ct]
+export const computerAuthFields = (computer: string, nonce: string): string[] => ['pitwall-remote computer', computer, nonce]
+export const deviceAuthFields = (nonce: string): string[] => ['pitwall-remote device', nonce]
+
+export interface SealedSession { id: string; sealed: string }
+export interface SealedMessage { seq: number; at: number; sealed: string }
+/** A device a computer trusts, as the computer publishes it: the content key wrapped for that device, signed. */
+export interface KeyGrant { device: string; wrapped: WrappedKey; signature: string }
+
+// ---- Between a device and a computer (passed on by the server, unread) ------------------------------------------
+
+export type DeviceToComputer =
+  /** Step 1 of trusting: the device's promise of its card (crypto.ts: trustCommit). */
+  | { t: 'trust-hello'; commit: string }
+  /** Step 3: the card and the nonce the promise was made with. */
+  | { t: 'trust-reveal'; card: DeviceCard; nonce: string }
+  | { t: 'trust-cancel' }
+
+export type ComputerToDevice =
+  /** Step 2: the computer's public key and its nonce. */
+  | { t: 'trust-reply'; computerPublic: string; nonce: string }
+  /** The person at the computer approved (with the content key for this device) or refused. */
+  | { t: 'trust-done'; ok: true; grant: KeyGrant } | { t: 'trust-done'; ok: false; reason: string }
+
+// ---- Computer and server ---------------------------------------------------------------------------------------
+
+export type ServerToComputer =
+  | { t: 'challenge'; nonce: string }
+  /** Signed in. `stored` is the last order number the server holds for each session. */
+  | { t: 'ready'; stored: Record<string, number> }
+  | { t: 'from-device'; conn: string; msg: DeviceToComputer }
+  | { t: 'error'; message: string }
+  | { t: 'pong' }
+
+export type ComputerToServer =
+  | { t: 'auth'; computer: string; signature: string }
+  /** Every shared session; the server deletes any other session of this computer, with its messages. */
+  | { t: 'sessions'; sessions: SealedSession[] }
+  | { t: 'session'; session: SealedSession }
+  | { t: 'messages'; session: string; items: SealedMessage[] }
+  /** The devices this computer trusts. Only they are given its sealed sessions and messages. */
+  | { t: 'grants'; grants: KeyGrant[] }
+  | { t: 'to-device'; conn: string; msg: ComputerToDevice }
+  /** Delete everything this computer stored (Remote turned off, or its content key changed). */
+  | { t: 'wipe' }
+  /** Forget this computer: its key, its trusted devices and everything it stored. */
+  | { t: 'unlink' }
+  | { t: 'ping' }
+
+// ---- Browser and server ----------------------------------------------------------------------------------------
+
+export interface ComputerInfo { id: string; name: string; online: boolean; lastSeen: number; publicKey: string }
+
+export type ServerToBrowser =
+  | { t: 'hello'; conn: string; nonce: string; computers: ComputerInfo[] }
+  | { t: 'computers'; computers: ComputerInfo[] }
+  /** The device proved its keys. `grants`: the computers that trust it, each with the content key wrapped for it. */
+  | { t: 'device'; device: string; grants: Record<string, KeyGrant> }
+  /** A computer changed whom it trusts: this device's new grant, or null when it is no longer trusted. */
+  | { t: 'grant'; computer: string; grant: KeyGrant | null }
+  | { t: 'sessions'; computer: string; sessions: SealedSession[] }
+  | { t: 'session'; computer: string; session: SealedSession }
+  /** New messages as they arrive (no `req`), or the answer to `history` (`more`: older ones exist). */
+  | { t: 'messages'; computer: string; session: string; items: SealedMessage[]; req?: number; more?: boolean }
+  | { t: 'wiped'; computer: string }
+  | { t: 'from-computer'; computer: string; msg: ComputerToDevice }
+  | { t: 'error'; message: string; req?: number }
+  | { t: 'pong' }
+
+export type BrowserToServer =
+  | { t: 'device'; signPublic: string; agreementPublic: string; signature: string }
+  | { t: 'list'; computer: string }
+  /** Up to `limit` messages older than `before` (or the newest), oldest first. */
+  | { t: 'history'; req: number; computer: string; session: string; before?: number; limit: number }
+  | { t: 'to-computer'; computer: string; msg: DeviceToComputer }
+  | { t: 'ping' }
+
+// ---- HTTP ------------------------------------------------------------------------------------------------------
+
+/** GET /api/state */
+export interface ServerState { ownerExists: boolean; signedIn: boolean }
+/** POST /api/link/start, from Pitwall. */
+export interface LinkStart { name: string; publicKey: string }
+export interface LinkStarted { link: string; secret: string; code: string; expiresAt: number }
+/** GET /api/link/poll?link=&secret= */
+export type LinkPoll = { status: 'waiting' } | { status: 'linked'; computer: string } | { status: 'expired' }
