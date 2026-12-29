@@ -15,6 +15,10 @@ function statusText(v: RemoteView): string {
   return `On ${until}. ${v.connection === 'retrying' ? "Can't reach the server; trying again." : 'Connecting…'}`
 }
 
+/** Filled in until this computer is linked: the server Pitwall's author runs. Anyone else runs their own (remote/README.md)
+ *  and types its address over this. */
+const DEFAULT_SERVER = 'pitwallremote.party'
+
 /** Settings → Remote: link this computer to a Remote server, switch Remote on and off, and see which devices it trusts. */
 export default function RemoteDialog(): React.JSX.Element | null {
   const v = useRemoteView()
@@ -41,17 +45,17 @@ export default function RemoteDialog(): React.JSX.Element | null {
           devices you approve here. Chats are sealed on this computer before they leave it; the server can't read them.
         </p>
         {!v.linked && !v.linking && (
-          <form className="form" onSubmit={(e) => { e.preventDefault(); void run(() => window.pitwall.remoteLink(server ?? v.serverUrl, name ?? v.computerName)) }}>
+          <form className="form" onSubmit={(e) => { e.preventDefault(); void run(() => window.pitwall.remoteLink(server ?? (v.serverUrl || DEFAULT_SERVER), name ?? v.computerName)) }}>
             <label>
               Remote server address
-              <input data-autofocus data-testid="remote-server" value={server ?? v.serverUrl} placeholder="remote.example.com" spellCheck={false}
+              <input data-autofocus data-testid="remote-server" value={server ?? (v.serverUrl || DEFAULT_SERVER)} placeholder="remote.example.com" spellCheck={false}
                 onChange={(e) => setServer(e.target.value)} />
             </label>
             <label>
               This computer's name on the website
               <input data-testid="remote-name" value={name ?? v.computerName} maxLength={80} onChange={(e) => setName(e.target.value)} />
             </label>
-            <button type="submit" className="btn primary small" data-testid="remote-link" disabled={busy || !(server ?? v.serverUrl).trim()}>Link this computer</button>
+            <button type="submit" className="btn primary small" data-testid="remote-link" disabled={busy || !(server ?? (v.serverUrl || DEFAULT_SERVER)).trim()}>Link this computer</button>
           </form>
         )}
         {v.linking && (

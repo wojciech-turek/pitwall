@@ -2,6 +2,18 @@
 
 All notable changes to Pitwall are listed here, newest first. Pitwall shows these notes when an update is available, before you download it.
 
+## [0.9.1] - 2026-12-30
+
+### Added
+
+- A Settings button at the foot of the sidebar. On Windows there was no visible way into Settings, only the
+  shortcut, because the menu bar is hidden there.
+
+### Changed
+
+- Settings → Remote: the server address is filled in with `pitwallremote.party` until the computer is linked. A
+  server of your own still works: type its address instead.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

@@ -91,3 +91,11 @@ test('the sidebar edge drags to resize, the width survives a restart, and a doub
   await page.getByTestId('sidebar-resizer').dblclick()
   expect(await sidebarWidth()).toBe(260)
 })
+
+test('the Settings button at the foot of the sidebar opens Settings', async () => {
+  await page.getByTestId('sidebar-settings').click()
+  await expect(page.getByTestId('settings-dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('settings-dialog')).toHaveCount(0)
+  await shot(page, 'sidebar-settings')
+})

@@ -3,6 +3,9 @@ const base = { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', stroke
 export const PlusIcon = (): React.JSX.Element => (
   <svg {...base}><path d="M8 3.5v9M3.5 8h9" /></svg>
 )
+export const SettingsIcon = (): React.JSX.Element => (
+  <svg {...base} aria-hidden="true"><path d="M2.5 4.5h5M11 4.5h2.5M2.5 11.5h2.5M8.5 11.5h5" /><circle cx="9.2" cy="4.5" r="1.7" /><circle cx="6.8" cy="11.5" r="1.7" /></svg>
+)
 export const DotsIcon = (): React.JSX.Element => (
   <svg {...base} fill="currentColor" stroke="none"><circle cx="3.5" cy="8" r="1.1" /><circle cx="8" cy="8" r="1.1" /><circle cx="12.5" cy="8" r="1.1" /></svg>
 )

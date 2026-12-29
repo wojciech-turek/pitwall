@@ -5,11 +5,12 @@ import ArchivedList from './ArchivedList'
 import SessionRow from './SessionRow'
 import SubagentRows from './SubagentRows'
 import Menu from './Menu'
-import { FolderIcon, FolderPlusIcon, HistoryIcon, MutedBellIcon, PlusIcon } from './Icons'
+import { FolderIcon, FolderPlusIcon, HistoryIcon, MutedBellIcon, PlusIcon, SettingsIcon } from './Icons'
 import { useUi } from '../state/ui'
 import { useToast } from '../state/toast'
 import { cleanIpcError } from '../state/errors'
 import { useSidebarWidth } from '../state/sidebarWidth'
+import { shortcut } from '../platform'
 
 /** The sidebar's right edge: drag to resize (saved when the drag ends), double-click for the default width. */
 function Resizer(): React.JSX.Element {
@@ -146,6 +147,14 @@ export default function Sidebar({ snap, onSelect }: { snap: AppSnapshot; onSelec
         ))}
       </div>
       <ArchivedList snap={snap} />
+      {/* Settings has no other visible way in on Windows, where the menu bar is hidden. */}
+      <div className="sidebar-foot">
+        <button type="button" className="sidebar-settings" data-testid="sidebar-settings" onClick={() => openDialog({ type: 'settings' })}>
+          <SettingsIcon />
+          <span>Settings</span>
+          <kbd>{shortcut(',')}</kbd>
+        </button>
+      </div>
       <Resizer />
     </aside>
   )
